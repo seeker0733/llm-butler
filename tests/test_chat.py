@@ -61,7 +61,7 @@ class StreamTest(ChatBase):
         srv, c, r, info, out = self._stream([{"chunks": [("content", "ok")]}], thinking=False, tools=True)
         body = srv.requests[0]
         self.assertEqual(body["chat_template_kwargs"], {"enable_thinking": False})
-        self.assertEqual(len(body["tools"]), 7)
+        self.assertEqual(len(body["tools"]), 8)
 
     def test_reasoning_separated_from_content(self):
         srv, c, r, info, out = self._stream([{"chunks": [("reasoning", "先想"), ("reasoning", "一下"),

@@ -171,8 +171,9 @@
 | `list_dir` | 列出目录内容（目录以 `/` 结尾） | 免确认 | `path`（默认 `.`）、`show_hidden`（默认 false） |
 | `search_text` | 在目录或单文件中逐行搜索文本，返回 `文件:行号: 内容` | 免确认 | `query`（必填）、`path`、`max_results`（默认 50，上限 200）、`regex`、`case_sensitive` |
 | `fetch_url` | HTTP GET 抓取 http/https 链接的文本内容 | 免确认 | `url`（必填）、`max_chars`（默认 20000，上限 40000） |
-| `write_file` | 写入或覆盖本地文件：写前看 diff、自动备份、写后语法检查，失败自动回滚 | **需确认** | `path`（必填）、`content`（必填） |
-| `run_command` | 在本机执行一条 shell 命令，返回退出码、stdout、stderr | **需确认** | `command`（必填）、`timeout`（默认 30 秒，上限 120 秒） |
+| `ask_user` | 向用户提一个问题和 2–4 个互斥选项（可指定推荐项），↑↓/数字键选择，Esc 取消；非 TTY 返回“请选最保守方案” | 免确认 | `question`（必填）、`options`（必填，2–4 项字符串数组）、`recommended`（可选，1 起） |
+| `write_file` | 写入或覆盖本地文件：写前看目的与 diff、自动备份、写后语法检查，失败自动回滚 | **需确认** | `path`（必填）、`content`（必填）、`purpose`（建议必填：一句话目的） |
+| `run_command` | 在本机执行一条 shell 命令，返回退出码、stdout、stderr | **需确认** | `command`（必填）、`timeout`（默认 30 秒，上限 120 秒）、`purpose`（建议必填：一句话目的） |
 
 限制与保护：
 
@@ -180,6 +181,9 @@
 - 单条工具结果最多回传 8000 字符（超出截断）；`read_file` 单次最多读取 2MB；`fetch_url` 15 秒超时、最多读取 2MB、仅允许 http/https，非文本响应会报错。
 - `search_text` 跳过 `.git`、`node_modules`、`__pycache__`、`.venv`、`venv`、隐藏目录等，单文件超过 2MB 跳过，最多扫描 20000 个文件。
 - 工具参数必须是合法 JSON 对象；解析失败或未知工具会把错误文本回传给模型，让模型自行修正。
+- 交互规则（内置在系统提示里，工具开启时生效）：调用 `run_command` / `write_file` 时用 `purpose` 说明目的；一次只做一件事，多个检查拆成短命令逐条确认；工具输出先消化成中文结论再回答，不要原样粘贴原始输出；信息不足时用 `ask_user` 给 2–4 个选项（各自说明代价）；失败或被拒绝后不硬来，先解释原因、给替代方案或询问用户，同一目的最多尝试 2 次。
+- `run_command` 输出超过 2000 字符时，工具结果尾部会附一行“（输出较长，请先提炼要点再回答，不要原样粘贴给用户）”；超过 8000 字符仍按原规则截断。
+- 用户拒绝工具调用时，回传给模型的消息为“用户已拒绝该工具调用。不要立即换一条命令重试同一目的；先用中文解释原因并给出替代方案或询问用户。”并附用户填写的原因。
 
 ### 6.2.1 文档读取（read_document）与缺工具安装
 
@@ -225,7 +229,8 @@
 ```
 
 - 操作键：`↑↓` 移动高亮（默认在第 1 项）、数字键 `1/2/3` 直选、`Enter` 确认、`Esc` 取消（视为拒绝）；也兼容旧习惯的 `y`=允许本次、`a`=本会话总是允许、`n`=拒绝
-- `run_command` 的框内显示 `$ 命令`、超时时间与工作目录；疑似安装软件包的命令会在命令行下方加一行黄色警告“⚠ 疑似安装软件包：…”
+- `run_command` 的框内第一行显示模型填写的 `purpose`（目的），没填时显示“目的：（未说明）”；随后是 `$ 命令`、超时时间与工作目录。疑似安装软件包的命令加黄色警告“⚠ 疑似安装软件包：…”；命令超过 200 字符或含 3 个及以上子命令（2 个以上 `;`/`&&`/`||`）时加黄色警告“⚠ 命令较长（N 字符，k 个子命令），建议拆成小步逐条确认”
+- `write_file` 的框内同样第一行显示目的，随后是路径/字节数、改动统计与着色 unified diff
 - `write_file` 的框内显示着色 unified diff：`+` 绿色、`-` 红色、`@@` 青色、上下文暗色；超过 80 行时只显示前 80 行并注明“还有 N 行未显示”；新建文件时 `--- /dev/null`、全部为 `+` 行；原文件是二进制或超过 400KB 时不显示 diff；内容无变化会注明“（内容无变化）”
 - 选 `3`（拒绝）后会提示输入拒绝原因（可留空，直接回车跳过）；模型会收到「用户拒绝执行该工具调用」以及「用户说明：<原因>」，可据此换方案
 - 选 `2`：本会话内该工具不再询问（只保存在内存，不写入会话文件）；`write_file` 自动允许后**仍会**备份并做语法检查与回滚
@@ -476,7 +481,7 @@ cp ~/tools/qwen4-chat.py.bak-20270101-0220 ~/tools/qwen4-chat.py
 
 ```sh
 cd ~/projects/qwen4-chat
-python3 -m unittest discover -s tests        # 233 项，约 75 秒
+python3 -m unittest discover -s tests        # 241 项，约 75 秒
 python3 -m unittest discover -s tests -p "test_tools.py"   # 只跑某个文件
 ```
 
@@ -486,7 +491,7 @@ python3 -m unittest discover -s tests -p "test_tools.py"   # 只跑某个文件
 |---|---|
 | `test_store.py` | Q4C1 往返、会话保存/加载/旧格式迁移、输入历史 JSON 持久化、导出 |
 | `test_ui.py` | 去色、显示宽度、Markdown 渲染跨分片、非 TTY 不启用滚动区 |
-| `test_tools.py` | 7 个工具的实现与错误、`run_tool_call` 参数校验/非 TTY 拒绝/中断、安装类命令检测与确认框黄色警告 |
+| `test_tools.py` | 8 个工具的实现与错误、`run_tool_call` 参数校验/非 TTY 拒绝/中断、安装类命令与长命令检测、purpose 显示、长输出提醒、拒绝模板、`ask_user` 校验与非 TTY 分支 |
 | `test_docs.py` | 文档转文本：docx/xlsx/pptx 的 zip/XML 兜底（段落、表格、多表、幻灯片排序）、PDF 后端选择/分页/截断/加密、旧格式缺工具提示、`probe` 体检、`read_document` 工具、`read_file` 拒绝文档、`/docs`、`/file` 文档块、内置系统提示 |
 | `test_write_safety.py` | 备份与保留份数、权限保留、原子写、语法检查与回滚、自改检测、diff 预览、确认框布局 |
 | `test_commands.py` | 各斜杠命令、`/compact` `/undo` `/retry`、CLI 解析 |
@@ -494,7 +499,7 @@ python3 -m unittest discover -s tests -p "test_tools.py"   # 只跑某个文件
 | `test_media.py` | `/img` 参数解析、图片编码与大小限制、剪贴板读取 |
 | `test_pty.py` | 命令菜单（21 条/前缀过滤/无匹配/↑↓ 选择/Esc）、Tab 补全、光标编辑、宽字符、窄终端、历史跨会话 |
 | `test_multiline.py` | Shift/Alt/Ctrl+Enter（CSI u）、`ESC CR`、`Ctrl+J`、modifyOtherKeys、`\` 续行、跨行退格、括号粘贴、多行历史、管道模式 |
-| `test_confirm.py` | 确认框真实按键：默认允许、数字键 2 总是允许、3 拒绝并回传原因、↑↓ 与 Esc、`y/a/n`、语法错误回滚、长命令下上下键重绘不漂移/不重复提示 |
+| `test_confirm.py` | 确认框真实按键：默认允许、数字键 2 总是允许、3 拒绝并回传原因、↑↓ 与 Esc、`y/a/n`、语法错误回滚、长命令下上下键重绘不漂移/不重复提示、purpose 显示、`ask_user` 选择题（推荐项高亮/数字键 4 直选/↑↓/Esc 取消） |
 | `test_screen.py` | DECSTBM 建立/恢复、长回答滚动无状态栏残留、慢流时状态栏显示与清除、光标在最后一行时夹回区域内（启动/缩放）、退出不跳回左上角 |
 
 ### 15.3 配套脚本的参数化

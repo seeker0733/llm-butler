@@ -1,4 +1,5 @@
 """工具实现与执行入口（run_tool_call）的单元测试。"""
+import json
 import os
 import sys
 import time
@@ -232,11 +233,21 @@ class RunToolCallTest(unittest.TestCase):
     def test_schemas(self):
         names = [s["function"]["name"] for s in tools.tool_schemas()]
         self.assertEqual(set(names), {"read_file", "read_document", "list_dir", "search_text",
-                                      "fetch_url", "write_file", "run_command"})
-        self.assertEqual(len(tools.TOOLS), 7)
+                                      "fetch_url", "ask_user", "write_file", "run_command"})
+        self.assertEqual(len(tools.TOOLS), 8)
         for spec in tools.TOOLS.values():
             self.assertIn("description", spec["schema"]["function"])
             self.assertIn("parameters", spec["schema"]["function"])
+        for name in ("write_file", "run_command"):
+            props = tools.TOOLS[name]["schema"]["function"]["parameters"]["properties"]
+            self.assertIn("purpose", props)
+            self.assertIn("目的", props["purpose"]["description"])
+        ask = tools.TOOLS["ask_user"]
+        self.assertFalse(ask["confirm"])
+        props = ask["schema"]["function"]["parameters"]["properties"]
+        self.assertIn("question", props)
+        self.assertIn("options", props)
+        self.assertEqual(ask["schema"]["function"]["parameters"]["required"], ["question", "options"])
 
     def test_install_command_detection(self):
         yes = [
@@ -270,14 +281,94 @@ class RunToolCallTest(unittest.TestCase):
     def test_command_preview_warns_install(self):
         title, content = tools._command_preview({"command": "pip install openpyxl", "timeout": 60})
         self.assertEqual(title, "执行命令")
-        self.assertEqual(content[0], ("cmd", "pip install openpyxl"))
-        self.assertEqual(content[1][0], "warn")
-        self.assertIn("疑似安装软件包", content[1][1])
+        self.assertEqual(content[0], ("meta", "目的：（未说明）"))
+        self.assertIn(("cmd", "pip install openpyxl"), content)
+        warns = [t for k, t in content if k == "warn"]
+        self.assertEqual(len(warns), 1)
+        self.assertIn("疑似安装软件包", warns[0])
         text = "\n".join(tools._box_lines(title, content))
         self.assertIn("疑似安装软件包", text)
         _, content2 = tools._command_preview({"command": "ls -la"})
         self.assertNotIn("warn", [k for k, _ in content2])
         self.assertNotIn("疑似安装软件包", "\n".join(tools._box_lines("执行命令", content2)))
+
+    def test_command_preview_purpose(self):
+        _, content = tools._command_preview({"command": "ls -la",
+                                             "purpose": "查看当前目录有哪些文件"})
+        self.assertEqual(content[0], ("meta", "目的：查看当前目录有哪些文件"))
+        text = "\n".join(tools._box_lines("执行命令", content))
+        self.assertIn("目的：查看当前目录有哪些文件", text)
+        # 多行/超长 purpose 压成单行并截断
+        _, content2 = tools._command_preview({"command": "ls", "purpose": "第一行\n第二行"})
+        self.assertEqual(content2[0], ("meta", "目的：第一行 第二行"))
+        _, content3 = tools._command_preview({"command": "ls", "purpose": "长" * 300})
+        self.assertTrue(content3[0][1].endswith("…"))
+        self.assertLessEqual(len(content3[0][1]), 170)
+
+    def test_long_command_warning(self):
+        self.assertEqual(tools._is_long_command("ls -la"), (False, 0))
+        long_plain = "echo " + "x" * 250
+        self.assertEqual(tools._is_long_command(long_plain), (True, 0))
+        multi = "echo a; echo b; echo c"
+        self.assertEqual(tools._is_long_command(multi), (True, 2))
+        self.assertEqual(tools._is_long_command("echo a && echo b || echo c"), (True, 2))
+        self.assertEqual(tools._is_long_command("echo a; echo b"), (False, 1))
+        _, content = tools._command_preview({"command": long_plain})
+        warns = [t for k, t in content if k == "warn"]
+        self.assertEqual(len(warns), 1)
+        self.assertIn("命令较长", warns[0])
+        self.assertNotIn("子命令", warns[0])
+        _, content = tools._command_preview({"command": multi})
+        warns = [t for k, t in content if k == "warn"]
+        self.assertIn("3 个子命令", warns[0])
+        self.assertIn("建议拆成小步", warns[0])
+        # 短命令不加长命令警告
+        _, content = tools._command_preview({"command": "ls -la"})
+        self.assertEqual([k for k, _ in content if k == "warn"], [])
+
+    def test_long_output_hint(self):
+        r = tools._tool_run_command("python3 -c \"print('x' * 2500)\"")
+        self.assertIn("输出较长，请先提炼要点", r)
+        r2 = tools._tool_run_command("python3 -c \"print('x' * 9000)\"")
+        self.assertIn("输出已截断", r2)
+        self.assertIn("输出较长，请先提炼要点", r2)
+        r3 = tools._tool_run_command("echo hi")
+        self.assertNotIn("输出较长", r3)
+
+    def test_reject_message_guides_alternative(self):
+        config.state["tool_allow"] = set()
+        with mock.patch.object(tools, "_confirm_tool", return_value=("no", "太长了看不懂")):
+            with redirect_stdout(StringIO()):
+                r = self._run({"name": "run_command", "arguments": '{"command": "echo hi"}'})
+        self.assertIn("用户拒绝", r)
+        self.assertIn("不要立即换一条命令重试同一目的", r)
+        self.assertIn("解释原因", r)
+        self.assertIn("用户说明：太长了看不懂", r)
+
+    def test_ask_user_non_tty_and_validation(self):
+        with redirect_stdout(StringIO()):
+            r = tools._tool_ask_user("选哪个？", ["甲", "乙"])
+        self.assertIn("非交互环境", r)
+        self.assertIn("最保守方案", r)
+        self.assertIn("不能为空", tools._tool_ask_user("", ["a", "b"]))
+        self.assertIn("字符串数组", tools._tool_ask_user("q", "a,b"))
+        self.assertIn("至少需要 2 个", tools._tool_ask_user("q", ["a"]))
+        self.assertIn("至少需要 2 个", tools._tool_ask_user("q", ["a", " "]))
+        self.assertIn("最多 4 个", tools._tool_ask_user("q", ["a", "b", "c", "d", "e"]))
+        # 非 TTY 环境下走 run_tool_call 也不报错
+        with redirect_stdout(StringIO()):
+            r = self._run({"name": "ask_user",
+                           "arguments": json.dumps({"question": "选哪个？", "options": ["甲", "乙"]})})
+        self.assertIn("非交互环境", r)
+
+    def test_purpose_in_write_preview(self):
+        title, content = tools._write_preview({
+            "path": os.path.join(self.dir, "p.txt"), "content": "hi",
+            "purpose": "新建说明文件"})
+        self.assertEqual(title, "写入文件")
+        self.assertEqual(content[0], ("meta", "目的：新建说明文件"))
+        _, content2 = tools._write_preview({"path": os.path.join(self.dir, "q.txt"), "content": "hi"})
+        self.assertEqual(content2[0], ("meta", "目的：（未说明）"))
 
 
 if __name__ == "__main__":

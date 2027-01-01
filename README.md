@@ -2,14 +2,15 @@
 
 面向本地 `llama-server`（llama.cpp）的终端聊天 / 轻量 agent 客户端。单进程、纯 Python 标准库、零第三方依赖：流式对话、思考过程、Markdown 轻量渲染、工具调用（读写文件 / 读 PDF·Word·Excel·PPT 文档 / 搜索 / 抓网页 / 执行命令）、图片输入、多行输入与命令菜单、加密会话存储，以及 Claude Code 风格的确认框与写入安全（diff 预览、自动备份、语法检查、失败自动回滚）。
 
-最初是一个几十行的聊天脚本，现在是一个约 4200 行、拆成 11 个模块、带 233 项回归测试的小型工程。配套的启动 / 停止 / 统计 / 内存 / Claude Code 桥接脚本也一并放在 `scripts/` 下。
+最初是一个几十行的聊天脚本，现在是一个约 4200 行、拆成 11 个模块、带 241 项回归测试的小型工程。配套的启动 / 停止 / 统计 / 内存 / Claude Code 桥接脚本也一并放在 `scripts/` 下。
 
 ## 功能特性
 
 - **流式对话**：OpenAI 兼容 `/v1/chat/completions`，SSE 流式输出；思考内容（`reasoning_content`）暗色显示并与正文自动换行分隔；TTY 下 `## 标题` 青色加粗、`**粗体**` 加粗、`` `代码` `` 黄色；底部状态栏显示生成速度（DECSTBM 滚动区，不卷入正文）。
 - **上下文管理**：`/ctx` 用量估算、接近上限发送前告警、`/compact` 把历史压成摘要（进 system 层）、`/undo` 撤销一轮、`/retry` 重发（失败或中断时输入不丢）、`/export` 导出 Markdown。
 - **会话存储**：`~/.qwen4-chats/<名字>.json`，Q4C1 非明文（zlib + 大整数 XOR + base64）格式，权限 0600；兼容旧版明文会话与旧版按行输入历史。
-- **工具调用**：`read_file` / `read_document` / `list_dir` / `search_text` / `fetch_url`（免确认）与 `write_file` / `run_command`（确认后执行）；单轮最多自动调用 8 轮，超过后强制文本收尾；流式 `delta.tool_calls` 分片自动拼接；中断工具调用后剩余调用标记为未执行。
+- **工具调用**：`read_file` / `read_document` / `list_dir` / `search_text` / `fetch_url` / `ask_user`（免确认）与 `write_file` / `run_command`（确认后执行）；单轮最多自动调用 8 轮，超过后强制文本收尾；流式 `delta.tool_calls` 分片自动拼接；中断工具调用后剩余调用标记为未执行。
+- **交互规则**：内置系统提示要求模型调用 `run_command` / `write_file` 时用 `purpose` 说明目的、一次只做一件事、工具输出先提炼成中文结论再回答、信息不足时用 `ask_user` 给 2–4 个选项、失败或被拒绝后不硬来（先解释并给替代方案）；`ask_user` 复用确认框的 ↑↓/数字键选择器；拒绝回传模板明确要求不要立即换命令重试同一目的；`run_command` 输出超过 2000 字符附“请先提炼”提醒。
 - **文档读取**：`read_document` 把 PDF / Word(.docx/.doc) / Excel(.xlsx/.xls) / PPT(.pptx/.ppt) / RTF / ODT 转成文本——优先专用库（PyMuPDF、pdfplumber、pypdf、pdftotext、python-docx、openpyxl、python-pptx），缺库时用内置 `zipfile` + XML 解析 OOXML 兜底，旧格式走 macOS `textutil` 或 `libreoffice`；完全没有工具时返回带安装命令的错误，模型会告知你、经确认框同意后用 `run_command` 安装并重试；`/docs` 可随时体检；`/file` 也支持文档。
 - **CC 风格确认框**：带颜色的边框展示命令或 unified diff；编号选项 `1. 允许本次 / 2. 本会话总是允许 / 3. 拒绝并说明原因`；`↑↓` 或数字键选择、`Enter` 确认、`Esc` 取消，兼容 `y/a/n`；选 3 可填写拒绝原因并回传模型；非交互环境默认拒绝；`run_command` 命中安装类命令（`pip`/`brew`/`npm`/`conda` 等 `install`）时加黄色警告。
 - **写入安全**：写前备份到 `~/.qwen4-chats/backups/`（每个目标保留最近 20 份，路径哈希区分同名文件）；临时文件 + `fsync` + `os.replace` 原子写入并保留权限；写入后按扩展名做语法检查（`.py`、`.sh`/`.bash`、`.zsh`、`.json`、`.toml`，无扩展名脚本按 shebang 识别），不通过自动回滚并把错误回传模型；修改正在运行的 qwen4-chat 自身时确认框、工具结果、退出时三处提醒重启。
@@ -31,7 +32,7 @@ qwen4-chat/
 │   ├── server.py           # /props /health 探测、/args 启动参数
 │   ├── client.py           # 流式请求、错误装饰、token 估算、消息组装
 │   ├── media.py            # 图片路径/剪贴板读取、image_url 编码
-│   ├── tools.py            # 7 个工具、确认框、备份/原子写/语法检查/回滚
+│   ├── tools.py            # 8 个工具、确认框、备份/原子写/语法检查/回滚
 │   ├── docs.py             # 文档转文本（PDF/Word/Excel/PPT）、多级兜底、环境体检
 │   ├── lineedit.py         # TTY 行编辑器（菜单、补全、历史、多行、kitty 协议）
 │   ├── commands.py         # 斜杠命令、compact/undo/retry
@@ -43,7 +44,7 @@ qwen4-chat/
 │   ├── qwen4-cc.sh         # 用本地 Qwen4 启动 Claude Code（对齐上下文窗口）
 │   ├── qwen4-stat.sh       # 从日志统计最近请求速度 / token
 │   └── qwen4-mem.sh        # macOS 内存 / swap 速览
-├── tests/                  # 233 项回归测试（unittest + pty + mock SSE + 迷你 VT）
+├── tests/                  # 241 项回归测试（unittest + pty + mock SSE + 迷你 VT）
 ├── qwen4-chat-手册.md      # 详细使用手册
 ├── LICENSE                 # MIT
 └── README.md
@@ -105,10 +106,12 @@ qwen4-chat/
 | `list_dir` | 免确认 | 目录在前、文件在后，默认隐藏点文件 |
 | `search_text` | 免确认 | 子串或正则，返回 `文件:行号: 内容`，跳过缓存目录与二进制 |
 | `fetch_url` | 免确认 | 仅 http/https，15s 超时，非文本响应报错 |
-| `write_file` | **确认框** | 显示着色 unified diff（>80 行截断并注明剩余行数）；写前备份、原子写、写后语法检查、失败自动回滚 |
-| `run_command` | **确认框** | 显示 `$ 命令`、超时、工作目录；返回退出码与 stdout/stderr；疑似安装命令加黄色警告 |
+| `ask_user` | 免确认 | 向用户提一个问题和 2–4 个互斥选项（可指定推荐项），终端 ↑↓/数字键选择；Esc 取消；非 TTY 返回“请选最保守方案” |
+| `write_file` | **确认框** | 显示目的与着色 unified diff（>80 行截断并注明剩余行数）；写前备份、原子写、写后语法检查、失败自动回滚 |
+| `run_command` | **确认框** | 显示目的、`$ 命令`、超时、工作目录；返回退出码与 stdout/stderr；安装类命令、长命令（>200 字符或 3+ 子命令）加黄色警告 |
 
 - 确认框选项：`1` 允许本次、`2` 本会话总是允许该工具（`write_file` 仍备份并检查）、`3` 拒绝并说明原因（原因回传给模型）。非 TTY 环境（管道/脚本）默认拒绝。
+- 确认框第一行显示模型填写的 `purpose`（目的），没填时显示“目的：（未说明）”；`write_file` 与 `run_command` 都有该字段。
 - 文档读取流程（内置系统提示，工具开启时自动附加）：读文档先调 `read_document`；返回缺依赖时把安装命令告知用户，经同意后用 `run_command` 安装（确认框）并重试；兜底结果不完整或扫描件提取不到文本时如实说明，不编造内容。每次调用重新探测环境，会话中途装上库立刻生效。
 - 语法检查覆盖：`.py`（`compile`）、`.sh`/`.bash`（`bash -n`）、`.zsh`（`zsh -n`）、无扩展名脚本按 shebang、`.json`、`.toml`。其他类型直接写入不做检查。
 - 备份位置：`~/.qwen4-chats/backups/<文件名>.<路径哈希8位>.<时间戳>.bak`，每个目标保留最近 20 份。
@@ -139,7 +142,7 @@ qwen4-chat/
 ## 测试
 
 ```sh
-python3 -m unittest discover -s tests          # 233 项，约 75 秒
+python3 -m unittest discover -s tests          # 241 项，约 75 秒
 python3 -m unittest discover -s tests -p "test_tools.py"
 ```
 

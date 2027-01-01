@@ -115,7 +115,8 @@ class ConfirmTest(unittest.TestCase, PtyTestMixin):
         marker = self._path("marker")
         srv = self._srv([
             {"tool_calls": [{"id": "c1", "name": "run_command",
-                             "arguments": json.dumps({"command": f"touch {marker}"})}]},
+                             "arguments": json.dumps({"command": f"touch {marker}",
+                                                      "purpose": "创建标记文件验证流程"})}]},
             {"chunks": [("content", "好的，不执行")]},
         ])
         s = self._start()
@@ -123,6 +124,7 @@ class ConfirmTest(unittest.TestCase, PtyTestMixin):
         self.wait(s, "1. 允许本次")
         plain = strip_ansi(s.buf)
         self.assertIn("╭─ 执行命令 ", plain)
+        self.assertIn("目的：创建标记文件验证流程", plain)
         self.assertIn("$ touch " + marker, plain)
         self.assertIn("超时 30s", plain)
         self.assertIn("本会话总是允许 run_command", plain)
@@ -134,6 +136,7 @@ class ConfirmTest(unittest.TestCase, PtyTestMixin):
         self.assertFalse(os.path.exists(self._abs(marker)))
         tool_msgs = [m for m in srv.requests[1]["messages"] if m.get("role") == "tool"]
         self.assertIn("用户拒绝", tool_msgs[0]["content"])
+        self.assertIn("不要立即换一条命令重试同一目的", tool_msgs[0]["content"])
         self.assertIn("不要动这个文件", tool_msgs[0]["content"])
         self.assertIn("✗ 已拒绝", strip_ansi(s.buf))
         s.send("/exit\r")
@@ -245,6 +248,68 @@ class ConfirmTest(unittest.TestCase, PtyTestMixin):
         self.assertIn("[已回滚]", tool_msgs[0]["content"])
         self.assertIn("Python 语法错误", tool_msgs[0]["content"])
         self.assertIn("已删除新写入的文件", strip_ansi(s.buf))
+        s.send("/exit\r")
+        self.wait(s, "bye")
+
+    def test_ask_user_selects_option(self):
+        srv = self._srv([
+            {"tool_calls": [{"id": "c1", "name": "ask_user",
+                             "arguments": json.dumps({
+                                 "question": "想怎么修这张图？",
+                                 "options": ["裁剪（输出新文件）", "调色（输出新文件）",
+                                             "去背景（输出新文件）", "其他（我来补充）"],
+                                 "recommended": 2})}]},
+            {"chunks": [("content", "好的，按你的选择来")]},
+        ])
+        s = self._start()
+        s.send("修图\r")
+        self.wait(s, "想怎么修这张图")
+        self.wait(s, "4. 其他（我来补充）")
+        plain = strip_ansi(s.buf)
+        self.assertIn("❯ 2. 调色（输出新文件）", plain)   # recommended 默认高亮第 2 项
+        self.assertIn("3. 去背景（输出新文件）", plain)
+        s.send("4")                                      # 数字键 4 直选（已扩展到 1-4）
+        self.wait(s, "已选择：4. 其他（我来补充）")
+        self.wait(s, "好的，按你的选择来")
+        tool_msgs = [m for m in srv.requests[1]["messages"] if m.get("role") == "tool"]
+        self.assertEqual(tool_msgs[0]["content"], "[用户选择] 4. 其他（我来补充）")
+        s.send("/exit\r")
+        self.wait(s, "bye")
+
+    def test_ask_user_esc_cancels_and_arrows(self):
+        srv = self._srv([
+            {"tool_calls": [{"id": "c1", "name": "ask_user",
+                             "arguments": json.dumps({
+                                 "question": "用哪个方案？",
+                                 "options": ["方案 A", "方案 B", "方案 C"]})}]},
+            {"chunks": [("content", "那我先说明方案")]},
+            {"tool_calls": [{"id": "c2", "name": "ask_user",
+                             "arguments": json.dumps({
+                                 "question": "再选一次？",
+                                 "options": ["是", "否"]})}]},
+            {"chunks": [("content", "收到")]},
+        ])
+        s = self._start()
+        s.send("选一下\r")
+        self.wait(s, "用哪个方案")
+        self.wait(s, "3. 方案 C")
+        s.send("\x1b")                                   # Esc 取消
+        self.wait(s, "用户未选择")
+        self.wait(s, "那我先说明方案")
+        tool_msgs = [m for m in srv.requests[1]["messages"] if m.get("role") == "tool"]
+        self.assertIn("[用户取消]", tool_msgs[0]["content"])
+        # 第二次：↓ 选中第 2 项后回车
+        s.send("再问\r")
+        self.wait(s, "再选一次")
+        self.wait(s, "2. 否")
+        s.send("\x1b[B")
+        s.read(0.2)
+        self.assertIn("❯ 2. 否", strip_ansi(s.buf))
+        s.send("\r")
+        self.wait(s, "已选择：2. 否")
+        self.wait(s, "收到")
+        tool_msgs2 = [m for m in srv.requests[3]["messages"] if m.get("role") == "tool"]
+        self.assertEqual(tool_msgs2[-1]["content"], "[用户选择] 2. 否")
         s.send("/exit\r")
         self.wait(s, "bye")
 

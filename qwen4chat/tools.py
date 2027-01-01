@@ -1,4 +1,4 @@
-"""工具调用：7 个工具的实现、schema、CC 风格确认框与写入安全（diff/备份/语法检查/回滚）。"""
+"""工具调用：8 个工具的实现、schema、CC 风格确认框与写入安全（diff/备份/语法检查/回滚）。"""
 import base64
 import difflib
 import hashlib
@@ -34,6 +34,12 @@ MAX_TOOL_ROUNDS = 8          # 单轮对话里最多自动调用工具的轮数�
 
 
 MAX_TOOL_OUTPUT = 8000       # 回传给模型的单条工具结果最大字符数
+
+LONG_OUTPUT_HINT = 2000      # 命令输出超过此字符数时附提醒（请提炼后再回答）
+
+LONG_CMD_CHARS = 200         # 命令超过此长度视为"长命令"，确认框提示拆分
+
+LONG_CMD_SEPS = 2            # 含 2 个及以上 ; / && / ||（即 3+ 个子命令）时确认框提示拆分
 
 
 MAX_TOOL_FILE_CHARS = 40000  # 单次 read_file / fetch_url 最多返回字符数
@@ -453,7 +459,36 @@ def _tool_run_command(command, timeout=30):
     out = out.strip()
     if len(out) > MAX_TOOL_OUTPUT:
         out = out[:MAX_TOOL_OUTPUT] + f"\n…（输出已截断，原 {len(out)} 字符）"
+    if len(out) > LONG_OUTPUT_HINT:
+        out += "\n…（输出较长，请先提炼要点再回答，不要原样粘贴给用户）"
     return f"[退出码 {r.returncode}]\n{out}" if out else f"[退出码 {r.returncode}]（无输出）"
+
+
+def _tool_ask_user(question, options=None, recommended=None):
+    """向用户提一个 2-4 选项的选择题（TTY 下用 ↑↓/数字键选择）；返回用户选择或取消说明。"""
+    q = " ".join(str(question or "").split())
+    if not q:
+        return "[错误] question 不能为空"
+    if isinstance(options, str) or not isinstance(options, (list, tuple)):
+        return "[错误] options 必须是字符串数组（2-4 项）"
+    opts = [" ".join(str(o).split()) for o in options if str(o).strip()]
+    if len(opts) < 2:
+        return f"[错误] options 至少需要 2 个选项（收到 {len(opts)} 个）"
+    if len(opts) > 4:
+        return f"[错误] options 最多 4 个选项（收到 {len(opts)} 个），请合并后重试"
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        return "[非交互环境] 无法询问用户：请选择最保守方案，或直接用文字说明你的建议与选项。"
+    default = _as_int(recommended, 1, 1, len(opts)) - 1
+    print(f"\n  {_c('1;36', '?')} {_c('1', q)}")
+    try:
+        idx = _pick(opts, default=default, allow_shortcuts=False)
+    except KeyboardInterrupt:
+        idx = None
+    if idx is None:
+        print("  " + _c("2", "（用户未选择）"))
+        return "[用户取消] 用户没有选择；请直接说明你的建议或换一种问法。"
+    print("  " + _c("32", f"✓ 已选择：{idx + 1}. {opts[idx]}"))
+    return f"[用户选择] {idx + 1}. {opts[idx]}"
 
 
 TOOLS = {
@@ -524,15 +559,31 @@ TOOLS = {
                 "max_chars": {"type": "integer", "description": "最多返回字符数，默认 20000，上限 40000"},
             }, "required": ["url"]}}},
     },
+    "ask_user": {
+        "confirm": False, "run": _tool_ask_user,
+        "label": "向用户提选择题（2-4 个选项，↑↓/数字键选择）",
+        "schema": {"type": "function", "function": {
+            "name": "ask_user",
+            "description": ("信息不足、需求含糊或需要用户在几个方案间做决定时，向用户提一个简短问题和 2-4 个选项，"
+                            "用户在终端用 ↑↓ / 数字键选择，返回选中的选项。选项要互斥并写清做法与代价/影响。"
+                            "不要用它问开放性问题；不要用它确认危险操作（危险操作由确认框负责）。"),
+            "parameters": {"type": "object", "properties": {
+                "question": {"type": "string", "description": "一句话问题（尽量短，说明要决定什么）"},
+                "options": {"type": "array", "items": {"type": "string"},
+                            "description": "2-4 个互斥选项，每项写清做法与影响，如 '裁剪（原图不改，输出新文件）'"},
+                "recommended": {"type": "integer", "description": "推荐项序号（1 起，可选），默认高亮该项"},
+            }, "required": ["question", "options"]}}},
+    },
     "write_file": {
         "confirm": True, "run": _tool_write_file,
         "label": "写入或覆盖文件（看 diff、自动备份、语法检查，需确认）",
         "schema": {"type": "function", "function": {
             "name": "write_file",
-            "description": "把文本内容写入本地文件（不存在则创建，存在则覆盖；父目录不存在会自动创建）。执行前会弹出确认框显示 unified diff；原文件自动备份；写入后按扩展名做语法检查（.py/.sh/.bash/.zsh/.json/.toml），不通过会自动回滚并把错误返回。",
+            "description": "把文本内容写入本地文件（不存在则创建，存在则覆盖；父目录不存在会自动创建）。执行前会弹出确认框显示目的与 unified diff；原文件自动备份；写入后按扩展名做语法检查（.py/.sh/.bash/.zsh/.json/.toml），不通过会自动回滚并把错误返回。调用时总是填写 purpose。",
             "parameters": {"type": "object", "properties": {
                 "path": {"type": "string", "description": "目标文件路径"},
                 "content": {"type": "string", "description": "要写入的完整文本内容"},
+                "purpose": {"type": "string", "description": "一句话目的：改什么、为什么（显示在确认框第一行）"},
             }, "required": ["path", "content"]}}},
     },
     "run_command": {
@@ -540,10 +591,11 @@ TOOLS = {
         "label": "执行 shell 命令（执行前弹出确认框）",
         "schema": {"type": "function", "function": {
             "name": "run_command",
-            "description": "在本机执行一条 shell 命令并返回退出码、标准输出和标准错误。执行前会请求用户确认。",
+            "description": "在本机执行一条 shell 命令并返回退出码、标准输出和标准错误。执行前会请求用户确认。调用时总是填写 purpose（要查什么/做什么、为什么）；一次只做一件事，多个检查拆成多条短命令，不要塞进一条长 shell。",
             "parameters": {"type": "object", "properties": {
                 "command": {"type": "string", "description": "要执行的 shell 命令"},
                 "timeout": {"type": "integer", "description": "超时秒数，默认 30，上限 120"},
+                "purpose": {"type": "string", "description": "一句话目的：要查什么/做什么、为什么（显示在确认框第一行）"},
             }, "required": ["command"]}}},
     },
 }
@@ -642,8 +694,9 @@ def _fit_disp(text, width):
     return "".join(out) + "…"
 
 
-def _pick(options, default=0, hint="↑↓ 选择 · 数字键直选 · Enter 确认 · Esc 取消"):
-    """TTY 下用 ↑↓ / 数字键 / Enter / Esc 选择；返回选中的下标（0 起），Esc/EOF 返回 None。"""
+def _pick(options, default=0, hint="↑↓ 选择 · 数字键直选 · Enter 确认 · Esc 取消", allow_shortcuts=True):
+    """TTY 下用 ↑↓ / 数字键 / Enter / Esc 选择；返回选中的下标（0 起），Esc/EOF 返回 None。
+    allow_shortcuts=True 时兼容确认框的 y=第1项 / a=第2项 / n=第3项。"""
     fd = sys.stdin.fileno()
     old = termios.tcgetattr(fd)
     new = termios.tcgetattr(fd)
@@ -720,18 +773,18 @@ def _pick(options, default=0, hint="↑↓ 选择 · 数字键直选 · Enter �
                 else:
                     continue
                 draw()
-            elif b in (b"1", b"2", b"3"):
+            elif b.isdigit() and b != b"0":
                 idx = int(b) - 1
                 if idx < len(options):
                     end()
                     return idx
-            elif b in (b"y", b"Y"):
+            elif allow_shortcuts and b in (b"y", b"Y"):
                 end()
                 return 0
-            elif b in (b"a", b"A"):
+            elif allow_shortcuts and b in (b"a", b"A"):
                 end()
                 return 1
-            elif b in (b"n", b"N"):
+            elif allow_shortcuts and b in (b"n", b"N"):
                 end()
                 return 2
             elif b in (b"\x04", b"\x03"):
@@ -744,12 +797,20 @@ def _pick(options, default=0, hint="↑↓ 选择 · 数字键直选 · Enter �
             pass
 
 
+def _purpose_text(args):
+    """确认框第一行显示的“目的”：模型传的 purpose，缺省标（未说明）。"""
+    s = " ".join(str(args.get("purpose") or "").split())
+    if len(s) > 160:
+        s = s[:160] + "…"
+    return f"目的：{s}" if s else "目的：（未说明）"
+
+
 def _write_preview(args):
     """生成 write_file 确认框的标题与内容行（含着色 unified diff，最多 DIFF_MAX_LINES 行）。"""
     raw_path = str(args.get("path", ""))
     p = os.path.expanduser(raw_path)
     content = str(args.get("content", ""))
-    lines = []
+    lines = [("meta", _purpose_text(args))]
     if _is_self_modify(p):
         lines.append(("warn", "⚠ 正在修改运行中的 qwen4-chat：改动重启后生效"))
     if os.path.isdir(p):
@@ -809,13 +870,26 @@ def _is_install_command(cmd):
     return bool(_INSTALL_RE.search(str(cmd or "")))
 
 
+def _is_long_command(cmd):
+    """命令是否偏长或包含多个子命令；返回 (是否偏长, 子命令分隔符个数)。"""
+    s = str(cmd or "")
+    seps = len(re.findall(r"&&|\|\||;", s))
+    return (len(s) > LONG_CMD_CHARS or seps >= LONG_CMD_SEPS), seps
+
+
 def _command_preview(args):
     """生成 run_command 确认框的标题与内容行。"""
     t = _as_int(args.get("timeout"), 30, 1, 120)
     cmd = str(args.get("command", ""))
-    content = [("cmd", cmd)]
+    content = [("meta", _purpose_text(args)), ("cmd", cmd)]
     if _is_install_command(cmd):
         content.append(("warn", "⚠ 疑似安装软件包：会修改本机 Python 环境或系统软件，请确认命令与来源可信"))
+    long_cmd, seps = _is_long_command(cmd)
+    if long_cmd:
+        if seps >= LONG_CMD_SEPS:
+            content.append(("warn", f"⚠ 命令较长（{len(cmd)} 字符，{seps + 1} 个子命令），建议拆成小步逐条确认"))
+        else:
+            content.append(("warn", f"⚠ 命令较长（{len(cmd)} 字符），建议拆成小步"))
     content.append(("meta", f"超时 {t}s · 工作目录 {os.getcwd()}"))
     return "执行命令", content
 
@@ -886,7 +960,8 @@ def run_tool_call(tc):
         decision, reason = _confirm_tool(name, args)
         if decision == "no":
             print("\033[2m    (已拒绝)\033[0m")
-            msg = "[用户拒绝执行该工具调用，请改用其他方式或说明无法执行]"
+            msg = ("[用户拒绝该工具调用。不要立即换一条命令重试同一目的；"
+                   "先用中文解释原因并给出替代方案或询问用户。]")
             if reason:
                 msg += f"；用户说明：{reason}"
             return msg
