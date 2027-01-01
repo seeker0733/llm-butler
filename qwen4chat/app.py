@@ -84,6 +84,7 @@ def _dispatch(content):
     total_s = 0.0
     rounds = 0
     while True:
+        screen_sync()  # 工具执行/确认框期间终端若被缩放，先重建滚动区再输出
         allow_tools = bool(state.get("tools", True)) and rounds < MAX_TOOL_ROUNDS
         if rounds == 0:
             divider()

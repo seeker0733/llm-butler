@@ -153,6 +153,22 @@ def _rows():
     return _term_size()[1]
 
 
+def _apply_scroll_region(rows):
+    """建立滚动区 1..rows-1（最后一行留给状态栏），并保证光标留在区域内。
+
+    DECSTBM 会把光标移到 (1,1)，所以用 DECSC/DECRC 包住以保持光标位置。但被恢复的位置
+    可能正好在最后一行——滚动区之外：启动时 shell 提示符停在最后一行、或终端缩放后光标被
+    重排到屏幕底部都会这样。光标在区域外时换行不会滚动（index 只在区域内滚动），输出会一直
+    叠在最后一行，结束时又被状态栏清除擦掉。`CSI 1 A` + `CSI 1 B` 在区域内等价于原地不动，
+    落在最后一行时则被夹回区域底行。最后清空状态栏行，避免残留旧内容。"""
+    sys.stdout.write(
+        f"\0337\033[r\033[1;{rows - 1}r\0338"
+        "\033[1A\033[1B"
+        f"\0337\033[{rows};1H\033[K\0338"
+    )
+    sys.stdout.flush()
+
+
 def screen_setup():
     """TTY 下预留最后一行给状态栏（滚动区 1..rows-1）；非 TTY 或终端过小不启用。"""
     if _SCREEN["active"] or not (sys.stdout.isatty() and sys.stdin.isatty()):
@@ -160,9 +176,7 @@ def screen_setup():
     cols, rows = _term_size()
     if rows < 8:
         return False
-    # DECSTBM 会把光标移到 (1,1)，必须用 DECSC/DECRC 包住以保持光标位置
-    sys.stdout.write(f"\0337\033[1;{rows - 1}r\0338")
-    sys.stdout.flush()
+    _apply_scroll_region(rows)
     _SCREEN.update(active=True, rows=rows, cols=cols)
     return True
 
@@ -174,18 +188,17 @@ def screen_sync():
     cols, rows = _term_size()
     if (cols, rows) == (_SCREEN["cols"], _SCREEN["rows"]):
         return False
-    sys.stdout.write(f"\0337\033[r\033[1;{rows - 1}r\0338")
-    sys.stdout.flush()
+    _apply_scroll_region(rows)
     _SCREEN.update(rows=rows, cols=cols)
     return True
 
 
 def screen_teardown():
-    """清除状态栏并恢复整屏滚动。"""
+    """清除状态栏并恢复整屏滚动（光标保持在原处，不跳回左上角）。"""
     if not _SCREEN["active"]:
         return
     rows = _SCREEN["rows"]
-    sys.stdout.write(f"\0337\033[{rows};1H\033[K\0338\033[r")
+    sys.stdout.write(f"\0337\033[{rows};1H\033[K\0338\0337\033[r\0338")
     sys.stdout.flush()
     _SCREEN["active"] = False
 

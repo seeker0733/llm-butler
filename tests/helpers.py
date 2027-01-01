@@ -268,6 +268,10 @@ class PtySession:
     def mark(self):
         return len(self.buf)
 
+    def resize(self, rows, cols):
+        """改变伪终端窗口大小（内核会给前台进程组发 SIGWINCH）。"""
+        fcntl.ioctl(self.master, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+
     def since(self, m):
         return self.buf[m:]
 
@@ -422,6 +426,21 @@ class VTScreen:
             self.lines.insert(self.bottom, [" "] * self.cols)
         else:
             self.row = min(self.rows - 1, self.row + 1)
+        self.wrap_pending = False
+
+    def resize(self, rows, cols, cursor_last=True):
+        """模拟终端缩放：按 Ghostty 的行为把滚动区重置为整屏，光标重排到最后一行。"""
+        self.top, self.bottom = 0, rows - 1
+        if rows < self.rows:
+            for _ in range(self.rows - rows):
+                self.history.append("".join(self.lines[0]).rstrip())
+                del self.lines[0]
+        elif rows > self.rows:
+            self.lines.extend([" "] * cols for _ in range(rows - self.rows))
+        self.lines = [(ln + [" "] * max(0, cols - len(ln)))[:cols] for ln in self.lines]
+        self.rows, self.cols = rows, cols
+        if cursor_last:
+            self.row, self.col = rows - 1, 0
         self.wrap_pending = False
 
     def text(self):

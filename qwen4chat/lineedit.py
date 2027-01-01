@@ -18,7 +18,7 @@ import urllib.request
 import zlib
 from .config import ARG_COMMANDS, CHAT_DIR, COMMANDS, COMMAND_DESC, PRESETS
 from .store import INPUT_HISTORY
-from .ui import _char_width, _disp_width, _strip_ansi
+from .ui import _char_width, _disp_width, _strip_ansi, screen_sync
 
 
 class _LineEditor:
@@ -114,6 +114,7 @@ class _LineEditor:
         return lines
 
     def _render(self):
+        screen_sync()  # 终端在输入期间被缩放时，先重建滚动区并夹回光标
         self._clear_menu()
         size = shutil.get_terminal_size((80, 24))
         cols = max(20, size.columns)
@@ -521,6 +522,7 @@ class _LineEditor:
     def read(self):
         self._enter()
         try:
+            screen_sync()
             self._write("\n")
             self._render()
             while True:
