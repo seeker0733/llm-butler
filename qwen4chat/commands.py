@@ -172,7 +172,10 @@ def cmd_help():
       kitty 键盘协议（flag 1），Ghostty/kitty/WezTerm/iTerm2/Warp 等会把 Shift+Enter 报为独立序列；
       不支持该协议的终端（如 Terminal.app）可用 Ctrl+J、Option+Enter 或行尾 \\ + Enter 续行。
 工具：模型可自动调用 read_file / list_dir / search_text / fetch_url（免确认）与
-      write_file / run_command（执行前需 y 确认，a 为本会话总是允许）；/tools off 可关闭。
+      write_file / run_command（执行前弹出确认框：1 允许本次 / 2 本会话总是允许 / 3 拒绝并说明原因；
+      ↑↓ 或数字键选择、Enter 确认、Esc 取消，也可按 y/a/n 直选）。write_file 写入前显示着色
+      unified diff，原文件自动备份到 ~/.qwen4-chats/backups/（每目标保留 20 份），写入后做
+      语法检查（.py/.sh/.bash/.zsh/.json/.toml），失败自动回滚；/tools off 可关闭。
 环境变量：QWEN4_URL / QWEN4_MODEL / QWEN4_CHAT_DIR / QWEN4_INPUT_HIST=1（加密保存输入历史）。""")
 
 

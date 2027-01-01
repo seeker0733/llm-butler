@@ -238,6 +238,8 @@ def main():
         save_input_history()
         if state["history"] or state.get("summary"):
             save_session(state["session"] or "last")
+        if state.get("self_modified"):
+            print(dim("提示：本次会话修改了运行中的 qwen4-chat 源码，请重新启动后使用新代码。"))
         print("bye")
     finally:
         screen_teardown()

@@ -1,11 +1,14 @@
-"""工具调用：6 个工具的实现、schema、确认与执行。"""
+"""工具调用：6 个工具的实现、schema、CC 风格确认框与写入安全（diff/备份/语法检查/回滚）。"""
 import base64
+import difflib
+import hashlib
 import json
 import os
 import re
 import select
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -16,8 +19,14 @@ import unicodedata
 import urllib.error
 import urllib.request
 import zlib
-from .config import state
-from .ui import note
+
+try:
+    import tomllib
+except ImportError:  # Python < 3.11
+    tomllib = None
+
+from .config import CHAT_DIR, state
+from .ui import _c, _char_width, _disp_width, note
 
 
 MAX_TOOL_ROUNDS = 8          # 单轮对话里最多自动调用工具的轮数，超过后强制模型给出文本回答
@@ -27,6 +36,15 @@ MAX_TOOL_OUTPUT = 8000       # 回传给模型的单条工具结果最大字符�
 
 
 MAX_TOOL_FILE_CHARS = 40000  # 单次 read_file / fetch_url 最多返回字符数
+
+
+BACKUP_KEEP = 20             # 每个目标文件在 backups/ 下最多保留的备份份数
+
+DIFF_MAX_LINES = 80          # 确认框里最多显示的 diff 行数（超出只提示剩余行数）
+
+SYNTAX_TIMEOUT = 10          # bash -n / zsh -n 语法检查的超时秒数
+
+PREVIEW_MAX_OLD_BYTES = 400_000   # 超过此大小的旧文件不做 diff 预览
 
 
 def _as_int(v, default, lo=None, hi=None):
@@ -182,21 +200,209 @@ def _tool_fetch_url(url, max_chars=20000):
     return f"[GET {u}｜{ctype or '未知类型'}]\n{text}"
 
 
+def _running_paths():
+    """返回 (仓库根, 包目录, 入口脚本) 的真实路径，用于识别“修改运行中的 qwen4-chat”。"""
+    pkg = os.path.dirname(os.path.realpath(__file__))
+    root = os.path.dirname(pkg)
+    return root, pkg, os.path.join(root, "qwen4-chat.py")
+
+
+def _is_self_modify(path):
+    """目标是否为正在运行的 qwen4-chat 入口脚本或包内源码（改了要重启才生效）。"""
+    raw = str(path or "").strip()
+    if not raw:
+        return False
+    p = os.path.realpath(os.path.abspath(os.path.expanduser(raw)))
+    _root, pkg, entry = _running_paths()
+    if p == os.path.realpath(entry):
+        return True
+    pkg_r = os.path.realpath(pkg)
+    return p == pkg_r or p.startswith(pkg_r + os.sep)
+
+
+def _backup_dir():
+    d = os.path.join(CHAT_DIR, "backups")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def _backup_target(p):
+    """把已有文件复制到 <CHAT_DIR>/backups/<名字>.<路径哈希>.<时间戳>.bak；
+    每个目标只保留最近 BACKUP_KEEP 份。文件不存在返回 None。"""
+    if not os.path.isfile(p):
+        return None
+    d = _backup_dir()
+    base = os.path.basename(p).replace(os.sep, "_") or "file"
+    tag = hashlib.sha1(os.path.abspath(p).encode("utf-8", "replace")).hexdigest()[:8]
+    stamp = time.strftime("%Y%m%d-%H%M%S") + f"-{int(time.time() * 1000) % 1000:03d}"
+    dst = os.path.join(d, f"{base}.{tag}.{stamp}.bak")
+    shutil.copy2(p, dst)
+    prefix = f"{base}.{tag}."
+    olds = sorted(f for f in os.listdir(d) if f.startswith(prefix) and f.endswith(".bak"))
+    for f in olds[:max(0, len(olds) - BACKUP_KEEP)]:
+        try:
+            os.remove(os.path.join(d, f))
+        except OSError:
+            pass
+    return dst
+
+
+def _atomic_write(p, data):
+    """原子写入：同目录临时文件 + fsync + os.replace；已有文件保留权限，新文件 0644。"""
+    d = os.path.dirname(os.path.abspath(p)) or "."
+    os.makedirs(d, exist_ok=True)
+    mode = None
+    if os.path.exists(p):
+        try:
+            mode = stat.S_IMODE(os.stat(p).st_mode)
+        except OSError:
+            mode = None
+    fd, tmp = tempfile.mkstemp(prefix=".q4write-", suffix=".tmp", dir=d)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, mode if mode is not None else 0o644)
+        os.replace(tmp, p)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _shell_from_shebang(p):
+    try:
+        with open(p, "rb") as f:
+            first = f.readline(200)
+    except OSError:
+        return None
+    if not first.startswith(b"#!"):
+        return None
+    line = first[2:].decode("utf-8", "replace").strip()
+    name = os.path.basename(line.split()[0]) if line else ""
+    if name in ("bash", "sh"):
+        return "bash"
+    if name == "zsh":
+        return "zsh"
+    return None
+
+
+def _syntax_check(p):
+    """按扩展名（无扩展名时看 shebang）做语法检查；通过返回 None，否则返回错误说明。"""
+    ext = os.path.splitext(p)[1].lower()
+    try:
+        if ext == ".py":
+            with open(p, "rb") as f:
+                src = f.read()
+            try:
+                compile(src, p, "exec", dont_inherit=True)
+            except SyntaxError as e:
+                return f"Python 语法错误：{e.msg}（第 {e.lineno} 行）"
+            except (ValueError, UnicodeDecodeError) as e:
+                return f"Python 编译失败：{e}"
+            return None
+        if ext == ".json":
+            try:
+                with open(p, encoding="utf-8") as f:
+                    json.load(f)
+            except Exception as e:
+                return f"JSON 解析错误：{e}"
+            return None
+        if ext == ".toml":
+            if tomllib is None:
+                return None
+            try:
+                with open(p, "rb") as f:
+                    tomllib.load(f)
+            except Exception as e:
+                return f"TOML 解析错误：{e}"
+            return None
+        shell = None
+        if ext in (".sh", ".bash"):
+            shell = "bash"
+        elif ext == ".zsh":
+            shell = "zsh"
+        elif not ext:
+            shell = _shell_from_shebang(p)
+        if shell:
+            if not shutil.which(shell):
+                return None
+            try:
+                r = subprocess.run([shell, "-n", p], capture_output=True, text=True, timeout=SYNTAX_TIMEOUT)
+            except subprocess.TimeoutExpired:
+                return f"{shell} -n 检查超时（{SYNTAX_TIMEOUT}s）"
+            if r.returncode != 0:
+                msg = " ".join((r.stderr or r.stdout or "").split())
+                return f"{shell} 语法错误：{msg[:400]}"
+        return None
+    except Exception as e:
+        return f"语法检查失败：{type(e).__name__}: {e}"
+
+
+def _diff_lines(old_text, new_text, existed=True):
+    """生成 unified diff 行列表（每行不带换行符；CRLF 先归一化为 LF）。"""
+    old_text = old_text.replace("\r\n", "\n").replace("\r", "\n")
+    new_text = new_text.replace("\r\n", "\n").replace("\r", "\n")
+    a = old_text.splitlines(keepends=True) if existed else []
+    b = new_text.splitlines(keepends=True)
+    if a and not a[-1].endswith("\n"):
+        a[-1] += "\n"
+    if b and not b[-1].endswith("\n"):
+        b[-1] += "\n"
+    d = difflib.unified_diff(a, b, fromfile="原文件" if existed else "/dev/null",
+                             tofile="修改后", n=3)
+    return [ln.rstrip("\n") for ln in d]
+
+
+def _diff_stats(diff):
+    added = sum(1 for ln in diff if ln.startswith("+") and not ln.startswith("+++"))
+    removed = sum(1 for ln in diff if ln.startswith("-") and not ln.startswith("---"))
+    return added, removed
+
+
 def _tool_write_file(path, content):
+    """写入文件：写前备份、原子写入、写后语法检查，失败自动回滚。"""
     p = os.path.expanduser(str(path or ""))
     if not p:
         return "[错误] path 不能为空"
     if os.path.isdir(p):
         return f"[错误] 目标是目录：{p}"
     data = str(content).encode("utf-8")
-    existed = os.path.exists(p)
+    existed = os.path.isfile(p)
+    backup = None
     try:
-        os.makedirs(os.path.dirname(os.path.abspath(p)), exist_ok=True)
-        with open(p, "wb") as f:
-            f.write(data)
+        if existed:
+            backup = _backup_target(p)
+        _atomic_write(p, data)
     except Exception as e:
         return f"[错误] 写入失败：{e}"
-    return f"[已{'覆盖' if existed else '写入'}文件] {p}（{len(data)} 字节）"
+    err = _syntax_check(p)
+    if err:
+        if existed:
+            if backup:
+                try:
+                    shutil.copy2(backup, p)
+                except Exception as e2:
+                    return (f"[错误] 写入后语法检查未通过：{err}；回滚失败：{e2}"
+                            f"（原文件备份在 {backup}）")
+                return (f"[已回滚] 写入后语法检查未通过：{err}\n"
+                        f"已恢复原文件：{p}（备份：{backup}）")
+            return f"[已回滚] 写入后语法检查未通过：{err}；但原文件没有备份，请人工检查：{p}"
+        try:
+            os.remove(p)
+        except OSError:
+            pass
+        return f"[已回滚] 写入后语法检查未通过：{err}\n已删除新写入的文件：{p}"
+    tail = f"；原文件已备份：{os.path.basename(backup)}" if backup else ""
+    head = f"[已{'覆盖' if existed else '写入'}文件] {p}（{len(data)} 字节{tail}）"
+    if _is_self_modify(p):
+        state["self_modified"] = True
+        return (head + "\n[提示] 修改的是运行中的 qwen4-chat 源码：当前进程仍运行旧代码，"
+                       "改动重启后生效（退出后重新运行 ~/tools/qwen4-chat.py）。")
+    return head
 
 
 def _tool_run_command(command, timeout=30):
@@ -271,10 +477,10 @@ TOOLS = {
     },
     "write_file": {
         "confirm": True, "run": _tool_write_file,
-        "label": "写入或覆盖文件（执行前需确认）",
+        "label": "写入或覆盖文件（看 diff、自动备份、语法检查，需确认）",
         "schema": {"type": "function", "function": {
             "name": "write_file",
-            "description": "把文本内容写入本地文件（不存在则创建，存在则覆盖；父目录不存在会自动创建）。执行前会请求用户确认。",
+            "description": "把文本内容写入本地文件（不存在则创建，存在则覆盖；父目录不存在会自动创建）。执行前会弹出确认框显示 unified diff；原文件自动备份；写入后按扩展名做语法检查（.py/.sh/.bash/.zsh/.json/.toml），不通过会自动回滚并把错误返回。",
             "parameters": {"type": "object", "properties": {
                 "path": {"type": "string", "description": "目标文件路径"},
                 "content": {"type": "string", "description": "要写入的完整文本内容"},
@@ -282,7 +488,7 @@ TOOLS = {
     },
     "run_command": {
         "confirm": True, "run": _tool_run_command,
-        "label": "执行 shell 命令（执行前需确认）",
+        "label": "执行 shell 命令（执行前弹出确认框）",
         "schema": {"type": "function", "function": {
             "name": "run_command",
             "description": "在本机执行一条 shell 命令并返回退出码、标准输出和标准错误。执行前会请求用户确认。",
@@ -311,30 +517,258 @@ def _brief_args(args, n=160):
     return _brief(s, n)
 
 
+def _wrap_disp(text, width):
+    """按显示宽度折行（CJK 占 2 列），不处理 ANSI 转义。"""
+    if width <= 0:
+        return [text]
+    out, cur, w = [], "", 0
+    for ch in text:
+        cw = _char_width(ch)
+        if w + cw > width and cur:
+            out.append(cur)
+            cur, w = "", 0
+        cur += ch
+        w += cw
+    out.append(cur)
+    return out or [""]
+
+
+def _diff_code(line):
+    if line.startswith(("+++", "---")):
+        return "1"
+    if line.startswith("@@"):
+        return "36"
+    if line.startswith("+"):
+        return "32"
+    if line.startswith("-"):
+        return "31"
+    return "2"
+
+
+def _box_lines(title, content, width=None):
+    """生成 CC 风格边框确认框的文本行。content 为 [(kind, text)]：
+    kind ∈ cmd（命令，自动加 "$ " 前缀）/ diff（按 +/- 着色）/ warn（黄色警告）/ meta（暗色说明）。"""
+    cols = shutil.get_terminal_size((80, 24)).columns
+    total = max(40, min(width or 78, cols - 2))
+    cw = total - 4  # "│ " + 内容 + " │"
+    title_s = f" {title} "
+    top = "╭─" + title_s + "─" * max(0, total - 3 - _disp_width(title_s)) + "╮"
+    bottom = "╰" + "─" * (total - 2) + "╯"
+    rows = []
+    for kind, text in content:
+        code, prefix, avail = "", "", cw
+        if kind == "cmd":
+            code, prefix, avail = "1", "$ ", cw - 2
+        elif kind == "warn":
+            code = "1;33"
+        elif kind == "meta":
+            code = "2"
+        elif kind == "diff":
+            code = _diff_code(text)
+        for i, seg in enumerate(_wrap_disp(text, max(10, avail))):
+            pre = prefix if i == 0 else " " * len(prefix)
+            plain = pre + seg
+            colored = _c(code, plain) if code else plain
+            pad = " " * max(0, cw - _disp_width(plain))
+            rows.append(_c("36", "│") + " " + colored + pad + " " + _c("36", "│"))
+    return [_c("36", top)] + rows + [_c("36", bottom)]
+
+
+def _draw_box(title, content):
+    for ln in _box_lines(title, content):
+        print(ln)
+
+
+def _pick(options, default=0, hint="↑↓ 选择 · 数字键直选 · Enter 确认 · Esc 取消"):
+    """TTY 下用 ↑↓ / 数字键 / Enter / Esc 选择；返回选中的下标（0 起），Esc/EOF 返回 None。"""
+    fd = sys.stdin.fileno()
+    old = termios.tcgetattr(fd)
+    new = termios.tcgetattr(fd)
+    new[0] &= ~(termios.ICRNL | termios.INLCR)
+    new[3] &= ~(termios.ICANON | termios.ECHO)
+    new[6][termios.VMIN] = 1
+    new[6][termios.VTIME] = 0
+    sel = default
+    drawn = 0
+
+    def draw():
+        nonlocal drawn
+        out = []
+        if drawn:
+            out.append(f"\033[{drawn}A\r")
+        for i, text in enumerate(options):
+            out.append("\033[K")
+            if i == sel:
+                out.append("  " + _c("1;36", "❯") + " " + _c("1", f"{i + 1}. {text}") + "\n")
+            else:
+                out.append("    " + f"{i + 1}. {text}\n")
+        out.append("\033[K" + _c("2", hint))
+        drawn = len(options) + 1
+        sys.stdout.write("".join(out))
+        sys.stdout.flush()
+
+    def end():
+        sys.stdout.write("\r\033[K")
+        sys.stdout.flush()
+
+    termios.tcsetattr(fd, termios.TCSADRAIN, new)
+    try:
+        draw()
+        while True:
+            b = os.read(fd, 1)
+            if not b:
+                end()
+                return None
+            if b in (b"\r", b"\n"):
+                end()
+                return sel
+            if b == b"\x1b":
+                r, _, _ = select.select([fd], [], [], 0.05)
+                if not r:
+                    end()
+                    return None
+                seq = b + os.read(fd, 1)
+                if seq[1:2] in (b"[", b"O"):
+                    while len(seq) < 8:  # 读完 CSI 序列（箭头等以 0x40-0x7E 结尾）
+                        r2, _, _ = select.select([fd], [], [], 0.05)
+                        if not r2:
+                            break
+                        nb = os.read(fd, 1)
+                        if not nb:
+                            break
+                        seq += nb
+                        if 0x40 <= nb[0] <= 0x7E:
+                            break
+                if seq in (b"\x1b[A", b"\x1bOA"):
+                    sel = (sel - 1) % len(options)
+                elif seq in (b"\x1b[B", b"\x1bOB"):
+                    sel = (sel + 1) % len(options)
+                elif seq == b"\x1b[5~":
+                    sel = 0
+                elif seq == b"\x1b[6~":
+                    sel = len(options) - 1
+                else:
+                    continue
+                draw()
+            elif b in (b"1", b"2", b"3"):
+                idx = int(b) - 1
+                if idx < len(options):
+                    end()
+                    return idx
+            elif b in (b"y", b"Y"):
+                end()
+                return 0
+            elif b in (b"a", b"A"):
+                end()
+                return 1
+            elif b in (b"n", b"N"):
+                end()
+                return 2
+            elif b in (b"\x04", b"\x03"):
+                end()
+                return None
+    finally:
+        try:
+            termios.tcsetattr(fd, termios.TCSADRAIN, old)
+        except Exception:
+            pass
+
+
+def _write_preview(args):
+    """生成 write_file 确认框的标题与内容行（含着色 unified diff，最多 DIFF_MAX_LINES 行）。"""
+    raw_path = str(args.get("path", ""))
+    p = os.path.expanduser(raw_path)
+    content = str(args.get("content", ""))
+    lines = []
+    if _is_self_modify(p):
+        lines.append(("warn", "⚠ 正在修改运行中的 qwen4-chat：改动重启后生效"))
+    if os.path.isdir(p):
+        lines.append(("meta", f"目标 {raw_path} 是目录，无法写入"))
+        return "写入文件", lines
+    existed = os.path.isfile(p)
+    old_text, binary, size = "", False, 0
+    if existed:
+        try:
+            size = os.path.getsize(p)
+            if size > PREVIEW_MAX_OLD_BYTES:
+                binary = True
+            else:
+                with open(p, "rb") as f:
+                    raw = f.read()
+                if b"\x00" in raw[:8192]:
+                    binary = True
+                else:
+                    old_text = raw.decode("utf-8", "replace")
+        except OSError:
+            binary = True
+        lines.append(("meta", f"{raw_path} · 覆盖已有文件（{size:,} 字节 → {len(content.encode('utf-8')):,} 字节）"))
+    else:
+        lines.append(("meta", f"{raw_path} · 新建文件（{len(content.encode('utf-8')):,} 字节）"))
+    if binary:
+        lines.append(("meta", "（原文件为二进制或过大，不显示 diff）"))
+        return "写入文件", lines
+    old_norm = old_text.replace("\r\n", "\n")
+    new_norm = content.replace("\r\n", "\n")
+    if existed and old_norm == new_norm:
+        lines.append(("meta", "（内容无变化）"))
+        return "写入文件", lines
+    diff = _diff_lines(old_norm, new_norm, existed)
+    added, removed = _diff_stats(diff)
+    lines.append(("meta", f"改动 +{added} -{removed}"))
+    for d in diff[:DIFF_MAX_LINES]:
+        lines.append(("diff", d))
+    if len(diff) > DIFF_MAX_LINES:
+        lines.append(("meta", f"… 还有 {len(diff) - DIFF_MAX_LINES} 行未显示（diff 共 {len(diff)} 行）"))
+    return "写入文件", lines
+
+
 def _confirm_tool(name, args):
-    """写文件 / 执行命令前的确认；a = 本会话内总是允许该工具。非交互环境默认拒绝。"""
+    """写文件 / 执行命令前的 CC 风格确认。返回 (decision, reason)：
+    decision 为 "yes"（允许本次）/ "always"（本会话总是允许）/ "no"（拒绝）。
+    非交互环境默认拒绝；reason 为拒绝时用户填写的原因。"""
     if name in (state.get("tool_allow") or set()):
-        return True
+        return "yes", ""
     if not sys.stdin.isatty():
         print("\033[2m    (非交互环境，写操作/命令执行默认拒绝)\033[0m")
-        return False
+        return "no", ""
     if name == "run_command":
-        detail = f"执行命令：{args.get('command', '')}"
+        title = "执行命令"
+        t = _as_int(args.get("timeout"), 30, 1, 120)
+        content = [("cmd", str(args.get("command", ""))),
+                   ("meta", f"超时 {t}s · 工作目录 {os.getcwd()}")]
+        always = "本会话总是允许 run_command（不再逐条确认）"
     elif name == "write_file":
-        content = str(args.get("content", ""))
-        detail = (f"写入文件：{args.get('path', '')}（{len(content.encode('utf-8'))} 字节）\n"
-                  f"    预览：{_brief(content, 100)}")
+        title, content = _write_preview(args)
+        always = "本会话总是允许 write_file（仍会备份并做语法检查）"
     else:
-        detail = _brief_args(args)
+        title, content = f"调用工具 {name}", [("meta", _brief_args(args, 400))]
+        always = f"本会话总是允许 {name}"
+    _draw_box(title, content)
+    opts = ["允许本次", always, "拒绝并说明原因"]
     try:
-        ans = input(f"    允许 {name}？\n    {detail}\n    [y/N/a=本会话总是允许] ").strip().lower()
+        idx = _pick(opts, 0)
+    except KeyboardInterrupt:
+        print()
+        idx = None
+    except Exception:
+        idx = None
+    if idx is None:
+        print("  " + _c("2", "已取消（视为拒绝）"))
+        return "no", ""
+    if idx == 0:
+        print("  " + _c("32", "✓ 已允许本次"))
+        return "yes", ""
+    if idx == 1:
+        state.setdefault("tool_allow", set()).add(name)
+        print("  " + _c("32", f"✓ 本会话将自动允许 {name}"))
+        return "always", ""
+    print("  " + _c("31", "✗ 已拒绝"))
+    reason = ""
+    try:
+        reason = input("  拒绝原因（可留空，模型会看到）：").strip()
     except (EOFError, KeyboardInterrupt):
         print()
-        return False
-    if ans in ("a", "always"):
-        state.setdefault("tool_allow", set()).add(name)
-        return True
-    return ans in ("y", "yes")
+    return "no", reason
 
 
 def run_tool_call(tc):
@@ -353,9 +787,14 @@ def run_tool_call(tc):
         print(f"\033[2m  ⚠ 未知工具：{name}\033[0m")
         return f"[未知工具] {name}；可用工具：{', '.join(TOOLS)}"
     print(f"  \033[36m→\033[0m \033[2m{name} {_brief_args(args, 200)}\033[0m")
-    if spec.get("confirm") and not _confirm_tool(name, args):
-        print("\033[2m    (已拒绝)\033[0m")
-        return "[用户拒绝执行该工具调用，请改用其他方式或说明无法执行]"
+    if spec.get("confirm"):
+        decision, reason = _confirm_tool(name, args)
+        if decision == "no":
+            print("\033[2m    (已拒绝)\033[0m")
+            msg = "[用户拒绝执行该工具调用，请改用其他方式或说明无法执行]"
+            if reason:
+                msg += f"；用户说明：{reason}"
+            return msg
     try:
         result = spec["run"](**args)
     except KeyboardInterrupt:
