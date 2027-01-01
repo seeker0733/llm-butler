@@ -1,8 +1,9 @@
-"""表格汇总：CSV / TSV / XLSX 读取、筛选与分组统计、导出新 .xlsx / .csv（纯标准库）。
+"""表格汇总：CSV / TSV / XLSX / XLSM / ODS / XLS 读取、筛选分组统计与导出新 .xlsx / .csv。
 
 设计原则：
 - 只读分析（overview / query）免确认；导出（export）只写尚不存在的新文件，绝不覆盖原表；
-- .xlsx 读优先 openpyxl，缺库时用内置 zip/XML 兜底（与 docs.py 一致）；
+- .xlsx/.xlsm 读优先 openpyxl，缺库时用内置 zip/XML 兜底；.ods 用内置 zip/XML 直读；
+  .xls 为旧二进制格式，借本机 LibreOffice 无头转 .xlsx 后读取（与 docs.py 一致）；
 - .xlsx 写用内置最小 OOXML 生成器（inlineStr + 数值单元格），零第三方依赖；
 - 只写单元格值，不含样式、公式、合并单元格与多工作表。
 """
@@ -10,6 +11,7 @@ import csv
 import io
 import os
 import re
+import shutil
 import tempfile
 import zipfile
 import xml.etree.ElementTree as ET
@@ -32,6 +34,9 @@ OP_ALIAS = {"==": "=", "eq": "=", "ne": "!=", "包含": "contains", "为空": "e
 _SS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 _PKGREL = "{http://schemas.openxmlformats.org/package/2006/relationships}"
 _REL = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
+_ODS_OFFICE = "{urn:oasis:names:tc:opendocument:xmlns:office:1.0}"
+_ODS_TABLE = "{urn:oasis:names:tc:opendocument:xmlns:table:1.0}"
+_ODS_TEXT = "{urn:oasis:names:tc:opendocument:xmlns:text:1.0}"
 _NUM_RE = re.compile(r"^-?(?:0|[1-9]\d*)(?:\.\d+)?$")
 _FILTER_STR_RE = re.compile(r"^\s*(.+?)\s*(>=|<=|!=|==|=|>|<|contains|为空|非空|包含)\s*(.*?)\s*$")
 
@@ -259,8 +264,109 @@ def _pick_sheet(names, spec):
     raise TableError(f"找不到工作表 {spec}（可用：{'、'.join(names)}）")
 
 
+def _ods_repeat(el, name):
+    try:
+        return max(1, int(el.get(_ODS_TABLE + name) or 1))
+    except ValueError:
+        return 1
+
+
+def _ods_cell_str(cell):
+    """从 ODS 单元格取文本/数值；优先原始数值，避免千分位等显示格式影响计算。"""
+    vtype = cell.get(_ODS_OFFICE + "value-type")
+    if vtype in ("float", "percentage", "currency"):
+        v = cell.get(_ODS_OFFICE + "value")
+        if v is not None:
+            return _cell_str(v)
+    elif vtype == "boolean":
+        v = cell.get(_ODS_OFFICE + "boolean-value")
+        if v is not None:
+            return "TRUE" if v in ("true", "1") else "FALSE"
+    elif vtype == "date":
+        v = cell.get(_ODS_OFFICE + "date-value")
+        if v:
+            return v
+    elif vtype == "string":
+        v = cell.get(_ODS_OFFICE + "string-value")
+        if v is not None:
+            return v
+    return "\n".join("".join(p.itertext()) for p in cell.findall(_ODS_TEXT + "p"))
+
+
+def _read_ods_zip(path, sheet=None, max_rows=MAX_ROWS):
+    """纯标准库读取 ODS（OpenDocument 表格）：多工作表、重复行/列展开、数值原文。"""
+    with zipfile.ZipFile(path) as z:
+        names = set(z.namelist())
+        if "content.xml" not in names:
+            raise TableError("不是有效的 .ods（缺少 content.xml）")
+        root = ET.fromstring(z.read("content.xml"))
+    tables = list(root.iter(_ODS_TABLE + "table"))
+    if not tables:
+        raise TableError("文件里没有工作表")
+    sheet_names = [t.get(_ODS_TABLE + "name") or f"Sheet{i + 1}" for i, t in enumerate(tables)]
+    chosen = _pick_sheet(sheet_names, sheet)
+    tbl = tables[sheet_names.index(chosen)]
+    grid = []
+    for row in tbl.findall(_ODS_TABLE + "table-row"):
+        rep = _ods_repeat(row, "number-rows-repeated")
+        cells = []
+        for c in row:
+            if c.tag not in (_ODS_TABLE + "table-cell", _ODS_TABLE + "covered-table-cell"):
+                continue
+            crep = _ods_repeat(c, "number-columns-repeated")
+            val = (" ".join(_ods_cell_str(c).split())
+                   if c.tag == _ODS_TABLE + "table-cell" else "")
+            cells.extend([val] * min(crep, max(0, MAX_COLS - len(cells))))
+            if len(cells) >= MAX_COLS:
+                break
+        while cells and not cells[-1]:
+            cells.pop()
+        if not cells:
+            rep = 1  # ODS 常用巨大重复空行占位，折叠成 1 行避免拖慢与虚增行数
+        for _ in range(rep):
+            grid.append(list(cells))
+            if len(grid) > max_rows:
+                break
+        if len(grid) > max_rows:
+            break
+    if not grid:
+        raise TableError(f"工作表 {chosen} 为空")
+    headers = _unique_headers(grid[0][:MAX_COLS])
+    rows = _drop_trailing_blanks(_pad_rows(grid[1:], len(headers)))
+    return Sheet(chosen, headers, rows)
+
+
+def _read_xlsx_any(path, sheet=None, max_rows=MAX_ROWS):
+    try:
+        import openpyxl  # noqa: F401
+    except ImportError:
+        return _read_xlsx_zip(path, sheet, max_rows)
+    try:
+        return _read_xlsx_openpyxl(path, sheet, max_rows)
+    except TableError:
+        raise
+    except Exception:
+        return _read_xlsx_zip(path, sheet, max_rows)
+
+
+def _read_xls_via_libreoffice(path, sheet=None, max_rows=MAX_ROWS):
+    """.xls 为 OLE2/BIFF 二进制：借本机 LibreOffice 无头转 .xlsx 后按常规读取。"""
+    if not (docs._has_bin("soffice") or docs._has_bin("libreoffice")):
+        raise TableError(f"暂不支持直接解析 .xls（旧二进制格式，需 LibreOffice 转换）；"
+                         f"请安装 {docs.INSTALL_HINTS['libreoffice']}，"
+                         f"或先用 Excel / WPS / LibreOffice 另存为 .xlsx / .csv 后再汇总")
+    try:
+        out, tmp = docs._libreoffice_convert(path, "xlsx", ".xlsx")
+    except Exception as e:
+        raise TableError(f".xls 转换失败：{e}；也可先另存为 .xlsx / .csv 后再汇总")
+    try:
+        return _read_xlsx_any(out, sheet, max_rows)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def load(path, sheet=None, max_rows=MAX_ROWS):
-    """读取单个工作表；支持 .csv / .tsv / .xlsx，max_rows 限制最多读取的数据行。"""
+    """读取单个工作表；支持 .csv / .tsv / .xlsx / .xlsm / .ods / .xls，max_rows 限制最多读取的数据行。"""
     p = os.path.expanduser(str(path or ""))
     if not p:
         raise TableError("path 不能为空")
@@ -277,20 +383,13 @@ def load(path, sheet=None, max_rows=MAX_ROWS):
     ext = os.path.splitext(p)[1].lower()
     if ext in (".csv", ".tsv"):
         return _read_delimited(p, "\t" if ext == ".tsv" else ",", max_rows)
-    if ext == ".xlsx":
-        try:
-            import openpyxl  # noqa: F401
-        except ImportError:
-            return _read_xlsx_zip(p, sheet, max_rows)
-        try:
-            return _read_xlsx_openpyxl(p, sheet, max_rows)
-        except TableError:
-            raise
-        except Exception:
-            return _read_xlsx_zip(p, sheet, max_rows)
-    if ext in (".xls", ".ods", ".xlsm"):
-        raise TableError(f"暂不支持 {ext}：请先另存为 .xlsx 或 .csv 后再汇总（可用 read_document 读取其内容）")
-    raise TableError(f"不是表格文件（{ext or '无扩展名'}）：仅支持 .csv / .tsv / .xlsx")
+    if ext in (".xlsx", ".xlsm"):
+        return _read_xlsx_any(p, sheet, max_rows)
+    if ext == ".ods":
+        return _read_ods_zip(p, sheet, max_rows)
+    if ext == ".xls":
+        return _read_xls_via_libreoffice(p, sheet, max_rows)
+    raise TableError(f"不是表格文件（{ext or '无扩展名'}）：仅支持 .csv / .tsv / .xlsx / .xlsm / .ods / .xls")
 
 
 def _check_columns(headers, names, what):

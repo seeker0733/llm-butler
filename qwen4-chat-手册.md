@@ -211,7 +211,15 @@
 
 ### 6.2.2 表格汇总（table）
 
-汇总表格时不要用 `read_document` 读原始表格再手算，直接用 `table`（`qwen4chat/table.py`）：
+**工具选型（系统提示【工具选型规则】已内置，与下表一致）**：
+
+| 需求 | 用哪个工具 | 说明 |
+|---|---|---|
+| 求和 / 均值 / 计数 / 极值、按列筛选、分组统计、导出汇总表 | `table` | **不论表大小**一律用 `table` 确定性计算，禁止用 `read_document` 读原文再心算 |
+| 看 PDF / Word / PPT，或浏览表格原文明细 / 备注（不做计算） | `read_document` | 文档转文本，受字符上限约束 |
+| 只想瞄一眼 CSV 前几行原文 | `read_file` | 轻量文本读取 |
+
+`table` 的实现位于 `qwen4chat/table.py`，按 `overview → query → export` 三步使用：
 
 | operation | 作用 | 确认 |
 |---|---|---|
@@ -219,13 +227,13 @@
 | `query` | 按 `filters` 筛选，按 `group_by` 分组，按 `agg` 做 `sum/count/avg/min/max`，可 `sort_by`/`desc`/`limit` | 免确认 |
 | `export` | 把结果另存为新的 `.xlsx` 或 `.csv`，弹确认框显示目的、目标路径、前几行预览 | **需确认** |
 
-- 支持 `.csv` / `.tsv` / `.xlsx`（`.xlsx` 读优先 `openpyxl`，缺库用内置 zip/XML 兜底；`.xls`/`.ods` 请先另存为 `.xlsx` 或 `.csv`）。CSV 自动识别 UTF-8（含 BOM）与 GBK。
+- 支持 `.csv` / `.tsv` / `.xlsx` / `.xlsm` / `.ods` / `.xls`。`.xlsx`/`.xlsm` 读优先 `openpyxl`、缺库用内置 zip/XML 兜底；`.ods` 用纯标准库 zip/XML 直读（多工作表、`number-columns-repeated`/`number-rows-repeated` 展开、折叠巨型重复空行）；`.xls` 是 OLE2/BIFF 旧二进制格式，检测本机 `soffice`/`libreoffice` 无头转 `.xlsx` 后读取，缺转换器时提示 `brew install --cask libreoffice` 或先另存为 `.xlsx`/`.csv`。CSV 自动识别 UTF-8（含 BOM）与 GBK。
 - `filters` 两种写法：简写字符串 `'地区=北京; 金额>=1000; 备注非空'`，或对象数组 `[{"column": "金额", "op": ">", "value": "1000"}]`；运算符 `=` `!=` `>` `>=` `<` `<=` `contains` `empty` `not_empty`。大小比较时两边都能转数字就按数值比，否则按文本比；`>`/`>=`/`<`/`<=` 遇到不可比值直接判不匹配。
 - `agg` 形如 `{"金额": ["sum", "avg"], "*": "count"}`；`group_by` 有值而 `agg` 未填时默认按分组行数统计。非数值单元格在数值聚合中会被跳过并在结果中注明数量。
 - 导出 `.xlsx` 用纯标准库最小 OOXML 生成器（inlineStr + 数值单元格，单工作表「汇总」），**不依赖 openpyxl**；导出 `.csv` 带 UTF-8 BOM 方便 Excel 打开。只写单元格值，不含样式、公式、合并单元格与多工作表。
 - **安全边界**：`export` 的目标必须尚不存在，已存在直接拒绝并提示换名，绝不覆盖原始表格；确认框第一行显示 `purpose`，非 TTY 默认拒绝。导出最多 20,000 行，单表读取最多 100,000 行 / 200 列。
 - **确认框性能与行数口径**：弹框前只扫描源表前 2,000 行做预览、展示前 5 行结果，且不预生成完整导出文件；确认后才按全表重新计算并写入，框内会提示预览口径。读取时自动裁掉表格末尾的整行空白（Excel 格式化空行、CSV 末尾空行），中间空行保留，避免行数与统计口径虚高。
-- 内置系统提示包含【表格汇总规则】：先 `overview` 再 `query`，用中文说明分组口径与过滤/忽略情况，需留文件时再 `export`。
+- 内置系统提示包含【工具选型规则】与【表格汇总规则（table）】：按场景选工具，先 `overview` 再 `query`，用中文说明分组口径与过滤/忽略情况，需留文件时再 `export`，并附带 `filters` / `agg` / `export` 参数示例。
 
 ### 6.3 确认交互（CC 风格）
 
@@ -502,7 +510,7 @@ cp ~/tools/qwen4-chat.py.bak-20270101-0220 ~/tools/qwen4-chat.py
 
 ```sh
 cd ~/projects/qwen4-chat
-python3 -m unittest discover -s tests        # 274 项，约 80 秒
+python3 -m unittest discover -s tests        # 279 项，约 80 秒
 python3 -m unittest discover -s tests -p "test_tools.py"   # 只跑某个文件
 ```
 

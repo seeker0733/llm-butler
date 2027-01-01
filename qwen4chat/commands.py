@@ -208,7 +208,9 @@ def cmd_help():
       ask_user 用于向用户提 2-4 个选项的选择题；/tools off 可关闭。
 文档：read_document 把 PDF/Word/Excel/PPT 等转成文本：优先专用库，缺库用内置 zip/XML 兜底，
       再缺就返回带安装命令的错误（模型告知你，经同意后用 run_command 安装并重试）；/docs 体检。
-表格：table 对 .csv/.tsv/.xlsx 做概览、筛选分组汇总与导出新 .xlsx/.csv（只写新文件，不覆盖原表）。
+表格：求和/均值/计数/筛选/分组统计/导出汇总表一律用 table（别用 read_document 读表再心算）；
+      支持 .csv/.tsv/.xlsx/.xlsm/.ods/.xls（.xls 需 LibreOffice），流程 overview → query → export；
+      常看前几行原文可用 read_file；导出只写新文件，不覆盖原表。
 环境变量：QWEN4_URL / QWEN4_MODEL / QWEN4_CHAT_DIR / QWEN4_INPUT_HIST=1（加密保存输入历史）。""")
 
 

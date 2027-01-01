@@ -79,6 +79,37 @@ def make_xlsx(path, sheets):
             z.writestr(f"xl/worksheets/sheet{i}.xml", xml)
 
 
+def make_ods(path, sheets):
+    """构造最小 .ods：sheets 为 [(名称, 表头, 数据行)]，支持数值与文本单元格。"""
+    def cell_xml(v):
+        if v == "" or v is None:
+            return '<table:table-cell/>'
+        if isinstance(v, (int, float)):
+            return (f'<table:table-cell office:value-type="float" office:value="{v}">'
+                    f'<text:p>{v}</text:p></table:table-cell>')
+        return (f'<table:table-cell office:value-type="string">'
+                f'<text:p>{escape(str(v))}</text:p></table:table-cell>')
+
+    def sheet_xml(name, headers, rows):
+        parts = [f'<table:table table:name="{escape(name)}">']
+        for r in [headers] + list(rows):
+            parts.append('<table:table-row>' + "".join(cell_xml(v) for v in r) + '</table:table-row>')
+        parts.append('</table:table>')
+        return "".join(parts)
+
+    content = ('<?xml version="1.0" encoding="UTF-8"?>'
+               '<office:document-content '
+               'xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" '
+               'xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" '
+               'xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0">'
+               '<office:body><office:spreadsheet>'
+               + "".join(sheet_xml(*s) for s in sheets)
+               + '</office:spreadsheet></office:body></office:document-content>')
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("mimetype", "application/vnd.oasis.opendocument.spreadsheet")
+        z.writestr("content.xml", content)
+
+
 class TableLoadTest(unittest.TestCase):
     def setUp(self):
         self.dir = fresh_env()
@@ -135,6 +166,77 @@ class TableLoadTest(unittest.TestCase):
         sh2 = table.load(p, "明细")
         self.assertEqual(sh2.rows, [["A1", "<&>"]])
         self.assertEqual(table.load(p, "2").name, "明细")
+
+    def test_load_ods_multi_sheet_and_repeats(self):
+        p = os.path.join(self.dir, "a.ods")
+        make_ods(p, [
+            ("销售", ["月份", "金额"], [["1月", 100], ["2月", 200]]),
+            ("备注", ["项目", "说明"], [["A", "<&>"]]),
+        ])
+        sh = table.load(p)
+        self.assertEqual(sh.name, "销售")
+        self.assertEqual(sh.rows, [["1月", "100"], ["2月", "200"]])
+        self.assertEqual(table.load(p, "2").name, "备注")
+        self.assertEqual(table.load(p, "备注").rows, [["A", "<&>"]])
+        r = table.execute({"path": p, "operation": "query", "group_by": "月份", "agg": {"金额": "sum"}})
+        self.assertIn("| 1月 | 100 |", r)
+        self.assertIn("| 2月 | 200 |", r)
+
+        # 重复列 / 巨大重复空行：折叠空行且不撑爆行数
+        with zipfile.ZipFile(p) as z:
+            entries = {n: z.read(n) for n in z.namelist()}
+        xml = entries["content.xml"].decode()
+        xml = xml.replace(
+            "</table:table>",
+            '<table:table-row table:number-rows-repeated="1000000"><table:table-cell/></table:table-row>'
+            '</table:table>', 1)
+        xml = xml.replace(
+            '<table:table-cell office:value-type="string"><text:p>月份</text:p>',
+            '<table:table-cell office:value-type="string" table:number-columns-repeated="2">'
+            '<text:p>月份</text:p>', 1)
+        xml = xml.replace(
+            '<table:table-cell office:value-type="string"><text:p>1月</text:p>',
+            '<table:table-cell office:value-type="string" table:number-columns-repeated="2">'
+            '<text:p>1月</text:p>', 1)
+        entries["content.xml"] = xml.encode()
+        with zipfile.ZipFile(p, "w") as z:
+            for n, data in entries.items():
+                z.writestr(n, data)
+        sh2 = table.load(p)
+        self.assertEqual(sh2.height, 2)
+        self.assertEqual(sh2.rows[0], ["1月", "1月", "100"])
+
+    def test_load_ods_errors(self):
+        p = os.path.join(self.dir, "bad.ods")
+        with zipfile.ZipFile(p, "w") as z:
+            z.writestr("mimetype", "application/vnd.oasis.opendocument.spreadsheet")
+        with self.assertRaisesRegex(table.TableError, "content.xml"):
+            table.load(p)
+        good = os.path.join(self.dir, "good.ods")
+        make_ods(good, [("S", ["a"], [["1"]])])
+        with self.assertRaisesRegex(table.TableError, "找不到工作表"):
+            table.load(good, "不存在")
+
+    def test_load_xls_via_libreoffice(self):
+        xls = os.path.join(self.dir, "old.xls")
+        with open(xls, "wb") as f:
+            f.write(b"fake-biff")
+        tmp = os.path.join(self.dir, "lo-tmp")
+        os.makedirs(tmp)
+        converted = os.path.join(tmp, "old.xlsx")
+        make_xlsx(converted, [("Sheet1", ["月份", "金额"], [["1月", "100"]], False)])
+        with mock.patch.object(docs, "_has_bin", return_value=True), \
+             mock.patch.object(docs, "_libreoffice_convert", return_value=(converted, tmp)) as cv:
+            sh = table.load(xls)
+        cv.assert_called_once_with(xls, "xlsx", ".xlsx")
+        self.assertEqual(sh.headers, ["月份", "金额"])
+        self.assertEqual(sh.rows, [["1月", "100"]])
+        self.assertFalse(os.path.exists(tmp))   # 临时目录已清理
+
+    def test_load_xlsm(self):
+        p = os.path.join(self.dir, "macro.xlsm")
+        make_xlsx(p, [("S", ["a", "b"], [["1", "2"]], False)])
+        self.assertEqual(table.load(p).rows, [["1", "2"]])
 
     def test_xlsx_missing_r_attribute(self):
         p = os.path.join(self.dir, "nr.xlsx")
@@ -434,6 +536,15 @@ class ToolIntegrationTest(unittest.TestCase):
         # export 允许用 source 代替 path，必填性由 execute / export_preview 校验
         self.assertEqual(params["required"], [])
         self.assertIn("table", config.BASE_SYSTEM)
+
+    def test_system_prompt_tool_selection_and_examples(self):
+        sys_msg = config.BASE_SYSTEM
+        for phrase in ("【工具选型规则】", "一律用 table", "read_document", "read_file",
+                       "overview", "query", "export", ".ods", ".xls", "filters=", "agg="):
+            self.assertIn(phrase, sys_msg)
+        desc = tools.TOOLS["table"]["schema"]["function"]["description"]
+        self.assertIn(".ods", desc)
+        self.assertIn(".xls", desc)
 
     def test_run_tool_call_readonly_no_confirm(self):
         with mock.patch.object(tools, "_confirm_tool") as cf:

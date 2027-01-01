@@ -534,13 +534,14 @@ TOOLS = {
         "label": "表格汇总：概览、筛选分组统计、导出新 .xlsx/.csv（导出需确认）",
         "schema": {"type": "function", "function": {
             "name": "table",
-            "description": ("对 .csv / .tsv / .xlsx 表格做概览、筛选与分组汇总，并可将结果导出成新的 .xlsx 或 .csv 文件。"
-                            "用户要「汇总某列」「按某字段统计」「导出汇总表」时用这个工具，不要用 read_document 读原始表格再自己手算。"
+            "description": ("对 .csv / .tsv / .xlsx / .xlsm / .ods / .xls 表格做概览、筛选与分组汇总，并可将结果导出成新的 .xlsx 或 .csv 文件。"
+                            "只要涉及求和/均值/计数/极值、按列筛选、分组统计或导出汇总表，无论表大小一律用这个工具，"
+                            "不要用 read_document 读原始表格再自己心算；read_document 仅用于浏览原文明细或非表格文档。"
                             "推荐流程：先用 operation=overview 看表头与列概况，再用 operation=query 做筛选/分组统计，"
                             "必要时用 operation=export 导出结果（只写新文件，绝不覆盖原表；会弹出确认框，调用时填写 purpose）。"
                             "overview/query 必须提供 path；export 必须提供 output 与 path 或 source 之一，缺少参数时工具会返回明确错误。"),
             "parameters": {"type": "object", "properties": {
-                "path": {"type": "string", "description": "源表格路径（.csv/.tsv/.xlsx，支持 ~ 开头；overview/query 必填，export 时 path 与 source 二选一）"},
+                "path": {"type": "string", "description": "源表格路径（.csv/.tsv/.xlsx/.xlsm/.ods/.xls，支持 ~ 开头；.xls 需本机 LibreOffice 转换；overview/query 必填，export 时 path 与 source 二选一）"},
                 "operation": {"type": "string", "enum": ["overview", "query", "export"],
                               "description": "overview=看表头/前几行/列概况；query=筛选与分组汇总；export=导出结果到新文件。默认 overview"},
                 "sheet": {"type": "string", "description": "工作表名或 1 起序号（可选，默认第一个工作表）"},

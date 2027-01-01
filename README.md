@@ -45,7 +45,7 @@
 | 视觉投影 | `mmproj-BF16.gguf`（仅视觉档加载） |
 | 客户端 | Python 3.10+，**仅标准库**，零第三方依赖 |
 | 文档读取 | 优先 PyMuPDF / pdfplumber / pypdf / pdftotext / python-docx / openpyxl / python-pptx；缺库时用内置 `zipfile` + XML 兜底；旧格式走 macOS `textutil` 或 `libreoffice` |
-| 测试 | 标准库 `unittest` + `pty` + `ThreadingHTTPServer` mock SSE + 迷你 VT 模拟器，274 项 |
+| 测试 | 标准库 `unittest` + `pty` + `ThreadingHTTPServer` mock SSE + 迷你 VT 模拟器，279 项 |
 | 平台 | macOS / Linux（Windows 未验证） |
 
 ## 快速开始
@@ -127,22 +127,30 @@ ln -sf "$(pwd)/qwen4-chat.py" ~/tools/qwen4-chat.py
 | Excel `.xlsx` | `openpyxl` | 内置 zip + XML 解析 |
 | PPT `.pptx` | `python-pptx` | 内置 zip + XML 解析 |
 | 旧版 `.doc/.rtf/.odt` | `textutil` / `libreoffice` | — |
-| 旧版 `.xls/.ods` | `libreoffice` | — |
+| 旧版 `.xls/.ods` | `libreoffice` | `.ods` 也可由 `table` 纯标准库直读；`.xls` 由 `table` 经 libreoffice 转 .xlsx 后结构化读取 |
 | 旧版 `.ppt/.odp` | `libreoffice` | — |
 
 完全缺少工具时，返回的错误里直接带当前解释器对应的安装命令；模型会告诉你缺什么，经你同意后在确认框里执行安装并重试。随时可以用 `/docs` 体检，`/file` 也能直接读文档。
 
 ## 表格汇总
 
-`table` 专门处理「汇总某列」「按某字段统计」「导出汇总表」，支持 `.csv` / `.tsv` / `.xlsx`（`.xlsx` 读优先 `openpyxl`，缺库用内置 zip/XML 兜底；**写 `.xlsx` 用纯标准库最小 OOXML 生成器，零依赖**）：
+**先分清场景**（系统提示已内置相同选型规则，模型会据此自动选择）：
+
+| 你要做什么 | 用哪个工具 |
+|---|---|
+| 求和 / 均值 / 计数 / 极值、按列筛选、分组统计、导出汇总表（**不论表大小**） | `table`，流程 `overview → query → export`；不要用 `read_document` 读表再心算 |
+| 看 PDF / Word / PPT，或要浏览表格原文明细 / 备注（不做计算） | `read_document` |
+| 只想快速瞄一眼 CSV 前几行原文 | `read_file` |
+
+支持 `.csv` / `.tsv` / `.xlsx` / `.xlsm` / `.ods` / `.xls`：`.xlsx`/`.xlsm` 读优先 `openpyxl`、缺库用内置 zip/XML 兜底；`.ods` 纯标准库 zip/XML 直读（多工作表）；`.xls` 需本机 LibreOffice 无头转 `.xlsx` 后读取，缺转换器时给出安装或另存提示。**写 `.xlsx` 用纯标准库最小 OOXML 生成器，零依赖**：
 
 | 操作 | 做什么 | 确认 |
 |---|---|---|
 | `overview` | 工作表、行列数、表头、前 5 行、每列空值/唯一值概况 | 免确认 |
-| `query` | 按条件筛选（`/` `!=` `>` `>=` `<` `<=` `contains` `empty` `not_empty`）+ 按列分组 + `sum/count/avg/min/max` + 排序取前 N 行 | 免确认 |
+| `query` | 按条件筛选（`=` `!=` `>` `>=` `<` `<=` `contains` `empty` `not_empty`）+ 按列分组 + `sum/count/avg/min/max` + 排序取前 N 行 | 免确认 |
 | `export` | 把结果另存为**新的** `.xlsx` 或 `.csv`（Excel/WPS/Numbers 可直接打开） | **确认框** |
 
-典型用法：先 `overview` 看表头，再 `query` 做 `filters="地区=北京; 金额>1000"`、`group_by="月份"`、`agg={"金额": "sum"}`；需要留档时用 `export` 指定新文件名。导出只写单元格值，不含样式、公式、合并单元格与多工作表；**目标已存在则拒绝覆盖，原始表格始终不动**。确认框仅扫描前 2,000 行做有界预览，确认后按全表计算写入；读取时裁掉末尾整行空白，避免行数虚高。
+典型用法：先 `overview` 看表头，再 `query` 做 `filters="地区=北京; 金额>1000"`、`group_by="月份"`、`agg={"金额": ["sum", "avg"], "*": "count"}`；需要留档时用 `export` 指定新文件名与 `purpose`。导出只写单元格值，不含样式、公式、合并单元格与多工作表；**目标已存在则拒绝覆盖，原始表格始终不动**。确认框仅扫描前 2,000 行做有界预览，确认后按全表计算写入；读取时裁掉末尾整行空白，避免行数虚高。
 
 ## 斜杠命令
 
@@ -195,7 +203,7 @@ llm-butler/
 │   ├── commands.py         # 斜杠命令、compact/undo/retry
 │   └── app.py              # 工具循环、CLI 解析、main
 ├── scripts/                # 启动 / 停止 / 统计 / 内存 / Claude Code 桥接
-├── tests/                  # 274 项回归测试
+├── tests/                  # 279 项回归测试
 ├── .github/workflows/      # GitHub Actions：每次推送自动跑全量测试
 ├── qwen4-chat-手册.md      # 详细使用手册
 ├── LICENSE                 # MIT
@@ -231,7 +239,7 @@ llm-butler/
 ## 测试
 
 ```sh
-python3 -m unittest discover -s tests          # 274 项，约 80 秒
+python3 -m unittest discover -s tests          # 279 项，约 80 秒
 python3 -m unittest discover -s tests -p "test_tools.py"
 ```
 
