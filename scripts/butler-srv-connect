@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""显示手机 App 扫码绑定信息与二维码路径；--new-device 为新设备生成令牌。"""
+"""显示手机 App 扫码绑定信息与二维码路径；默认走 owner 审批流程。"""
 import os
 import sys
 
@@ -10,10 +10,14 @@ if ROOT not in sys.path:
 from qwen4chat import service  # noqa: E402
 
 HELP = """用法：butler-srv-connect [选项]
-显示连接串与二维码文件（可直接在手机 App 中扫码绑定）。
+默认显示本机初始连接串；推荐用 --request 生成待批准申请二维码。
 
 选项：
-  --new-device [备注]   为新设备生成独立令牌并更新二维码（例如 --new-device "我的 iPad"）
+  --request [备注]      生成一次性申请二维码（10 分钟有效，须在管理页批准）
+  --pending             查看待批准设备
+  --approve <设备 ID>   批准绑定申请
+  --reject <设备 ID>    拒绝绑定申请
+  --new-device [备注]   所有者直接签发独立令牌（跳过审批，兼容旧用法）
   --open                同时打开二维码图片
   -h, --help            显示帮助
 """
@@ -21,7 +25,9 @@ HELP = """用法：butler-srv-connect [选项]
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
-    new_device, open_qr = None, False
+    opts = {"new_device": None, "request": False, "label": None,
+            "pending": False, "approve": None, "reject": None}
+    open_qr = False
     i = 0
     while i < len(argv):
         a = argv[i]
@@ -30,21 +36,62 @@ def main(argv=None):
             return 0
         if a == "--open":
             open_qr = True
-        elif a == "--new-device":
-            new_device = argv[i + 1] if i + 1 < len(argv) and not argv[i + 1].startswith("-") else "新设备"
-            if new_device != "新设备":
+        elif a == "--request":
+            opts["request"] = True
+            if i + 1 < len(argv) and not argv[i + 1].startswith("-"):
+                opts["label"] = argv[i + 1]
                 i += 1
+        elif a == "--new-device":
+            opts["new_device"] = argv[i + 1] if i + 1 < len(argv) and not argv[i + 1].startswith("-") else "新设备"
+            if opts["new_device"] != "新设备":
+                i += 1
+        elif a in ("--approve", "--reject"):
+            if i + 1 >= len(argv):
+                print(f"{a} 需要设备 ID")
+                return 2
+            opts[a[2:]] = argv[i + 1]
+            i += 1
+        elif a == "--pending":
+            opts["pending"] = True
         else:
             print(f"未知选项：{a}")
             return 2
         i += 1
     try:
-        info = service.connect_info(new_device=new_device)
+        info = service.connect_info(**opts)
     except service.ServiceError as e:
         print(e)
         return 1
+    except Exception as e:
+        import urllib.error
+        if isinstance(e, urllib.error.HTTPError):
+            print("操作失败：" + e.read().decode("utf-8", "replace"))
+            return 1
+        raise
+    if info.get("pending") is not None:
+        items = info["pending"]
+        if not items:
+            print("暂无待批准设备")
+        else:
+            for it in items:
+                print(f"{it['id']}  {it['label']}  "
+                      f"{'已提交申请' if it.get('applied') else '待扫码'}  "
+                      f"{it.get('platform') or ''}")
+        return 0
+    if "ok" in info:
+        print(("已批准" if info["action"] == "approve" else "已拒绝") +
+              ("（" + info["id"] + "）" if info.get("ok") else "，设备不存在或未提交申请"))
+        return 0 if info["ok"] else 1
+    if info.get("request"):
+        print("已生成一次性绑定申请（10 分钟有效，扫码后须在管理页批准）")
+        print(f"  连接串：{info['connect']}")
+        print(f"  二维码：{info['qr']}")
+        print("  批准：butler-srv-connect --approve " + info["id"])
+        if open_qr:
+            service.open_image(info["qr"])
+        return 0
     if info.get("new_device"):
-        print(f"已为新设备「{info['label']}」生成连接串（旧设备不受影响）")
+        print(f"已为「{info['label']}」直接签发连接串（旧设备不受影响）")
     else:
         print("用手机 App 扫描二维码绑定（所有数据只在本机与手机之间传输）")
     print(f"  连接串：{info['connect']}")

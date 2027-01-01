@@ -22,6 +22,7 @@ DEFAULT_STATE_DIR = "~/.qwen4-chats"
 CONFIG_NAME = "gateway.json"
 ACCESS_NAME = "gateway-access.txt"
 QR_NAME = "connect.png"
+REQUEST_QR_NAME = "request.png"
 PID_NAME = "gateway.pid"
 LOG_NAME = "gateway.log"
 TOKENS_NAME = "gateway-tokens.json"
@@ -377,14 +378,46 @@ def status(details=False, d=None):
     return {"summary": lines, "details": st.get("details") or {}, "gateway_running": gw_up}
 
 
-def connect_info(d=None, new_device=None):
-    """输出当前扫码连接串，或通过管理接口生成新设备令牌。"""
+def _need_running_api(d):
+    cfg, access = ensure_config(d)
+    port = int(cfg["port"])
+    if not gateway_running(port, access.get("admin_token")):
+        raise ServiceError("接入层未运行；请先运行 butler-srv-start")
+    return cfg, access, port
+
+
+def connect_info(d=None, new_device=None, request=False, label=None,
+                 pending=False, approve=None, reject=None):
+    """输出扫码连接串，或生成待批准申请码、查看/审批待批准设备。"""
     d = state_dir(d)
     cfg, access = ensure_config(d)
+    if pending:
+        _, _, port = _need_running_api(d)
+        res = _api(port, "/admin/requests", access["admin_token"])
+        return {"pending": res.get("items", [])}
+    if approve or reject:
+        _, _, port = _need_running_api(d)
+        tid = approve or reject
+        action = "approve" if approve else "reject"
+        try:
+            res = _api(port, f"/admin/requests/{tid}/{action}", access["admin_token"], {})
+        except urllib.error.HTTPError as e:
+            if e.code != 404:
+                raise
+            res = {}
+        return {"ok": bool(res.get("ok")), "action": action, "id": tid}
+    if request:
+        _, _, port = _need_running_api(d)
+        res = _api(port, "/admin/requests", access["admin_token"],
+                   {"label": str(label or "待批准设备")[:60]})
+        conn = res["connect"]
+        path = os.path.join(d, REQUEST_QR_NAME)
+        qr.write_png(conn, path)
+        return {"connect": conn, "qr": path, "id": res["id"],
+                "mode": "request", "request": True}
     if new_device:
-        if not gateway_running(int(cfg["port"]), access.get("admin_token")):
-            raise ServiceError("接入层未运行，无法生成新设备令牌；请先运行 butler-srv-start")
-        res = _api(int(cfg["port"]), "/admin/users", access["admin_token"],
+        _, _, port = _need_running_api(d)
+        res = _api(port, "/admin/users", access["admin_token"],
                    {"label": str(new_device)[:60]})
         conn = res.get("connect") or connect_string(cfg["host"], cfg["port"], res["token"])
         qr.write_png(conn, _qr_path(d))

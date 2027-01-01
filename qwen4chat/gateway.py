@@ -28,6 +28,7 @@ MAX_BODY = 8 * 1024 * 1024
 MAX_PROXY_BODY = 4 * 1024 * 1024
 LOG_MAX_BYTES = 2 * 1024 * 1024
 DIAG_TTL = 900                  # L1 诊断默认 15 分钟后自动关闭
+PENDING_TTL = 600               # 绑定申请码默认 10 分钟有效，一次性
 FORWARD_PATHS = ("/v1/chat/completions", "/v1/models", "/props", "/health")
 _TG_RE = re.compile(r"n_gen =\s*(\d+), tg =\s*([\d.]+) t/s")
 
@@ -93,17 +94,83 @@ class TokenStore:
         _atomic_write(self.path, json.dumps(
             {"version": 1, "items": self.items}, ensure_ascii=False, indent=2).encode("utf-8"))
 
-    def add(self, label="设备", token=None):
+    def add(self, label="设备", token=None, status="active", role="device",
+            platform="", ttl=PENDING_TTL):
+        """新增设备记录；status=pending 时 token 为一次性绑定申请码。"""
         plain = token or secrets.token_urlsafe(24)
         h = _hash(plain)
         tid = "d-" + h[:10]
         with self.lock:
-            self.items[tid] = {
+            it = {
                 "hash": h, "label": str(label or "设备")[:60],
                 "created": _iso(), "last_seen": "", "enabled": True,
+                "status": status if status in ("pending", "active") else "active",
+                "role": role if role in ("device", "admin") else "device",
             }
+            if platform:
+                it["platform"] = str(platform)[:40]
+            if it["status"] == "pending":
+                it["expires"] = _now() + max(1, int(ttl))
+                it["applied"] = False
+            self.items[tid] = it
             self._save()
         return tid, plain
+
+    def _purge_expired(self):
+        now = _now()
+        stale = [tid for tid, it in self.items.items()
+                 if it.get("status") == "pending" and (it.get("expires") or 0) < now]
+        for tid in stale:
+            del self.items[tid]
+        if stale:
+            self._save()
+        return stale
+
+    def apply_request(self, code, label=None, platform="", nonce=""):
+        """设备用申请码提交绑定申请；申请码一次性、过期即失效。"""
+        if not code or not nonce:
+            return None
+        h = _hash(code)
+        with self.lock:
+            self._purge_expired()
+            for tid, it in self.items.items():
+                if (it.get("hash") == h and it.get("status") == "pending"
+                        and not it.get("applied")):
+                    it["applied"] = True
+                    it["nonce_hash"] = _hash(nonce)
+                    if label:
+                        it["label"] = str(label)[:60]
+                    if platform:
+                        it["platform"] = str(platform)[:40]
+                    self._save()
+                    return {"id": tid, "status": "pending"}
+        return None
+
+    def activate(self, tid, new_hash):
+        """批准后把设备记录从 pending 升为 active，并替换为正式令牌摘要。"""
+        with self.lock:
+            it = self.items.get(tid)
+            if not it or it.get("status") != "pending":
+                return False
+            it["orig_hash"] = it["hash"]
+            it["hash"] = new_hash
+            it["status"] = "active"
+            it["enabled"] = True
+            it.pop("expires", None)
+            it.pop("applied", None)
+            self._save()
+            return True
+
+    def set_role(self, tid, role):
+        if role not in ("device", "admin"):
+            return False
+        with self.lock:
+            it = self.items.get(tid)
+            if not it:
+                return False
+            it["role"] = role
+            self._save()
+            return True
 
     def ensure_bootstrap(self, token, label="初始设备"):
         if not token:
@@ -123,11 +190,19 @@ class TokenStore:
             return None
         h = _hash(token)
         with self.lock:
+            self._purge_expired()
             for tid, it in self.items.items():
-                if it.get("hash") == h and it.get("enabled", True):
-                    it["last_seen"] = _iso()
-                    self._save()
-                    return {"id": tid, "label": it.get("label", ""), "hash": h}
+                if it.get("hash") != h or not it.get("enabled", True):
+                    continue
+                st = it.get("status", "active")
+                info = {"id": tid, "label": it.get("label", ""), "hash": h,
+                        "role": "pending" if st == "pending" else it.get("role", "device"),
+                        "status": st}
+                if st == "pending":
+                    return info
+                it["last_seen"] = _iso()
+                self._save()
+                return info
         return None
 
     def set_enabled(self, tid, enabled):
@@ -147,12 +222,17 @@ class TokenStore:
             self._save()
             return True
 
-    def list_items(self, active_ids=None):
+    def list_items(self, active_ids=None, status=None):
         active = active_ids or set()
         with self.lock:
+            self._purge_expired()
             return [{"id": tid, "label": it.get("label", ""), "enabled": bool(it.get("enabled", True)),
+                     "status": it.get("status", "active"), "role": it.get("role", "device"),
+                     "platform": it.get("platform", ""), "applied": bool(it.get("applied")),
                      "created": it.get("created", ""), "last_seen": it.get("last_seen", ""),
-                     "active": tid in active} for tid, it in self.items.items()]
+                     "expires": it.get("expires"), "active": tid in active}
+                    for tid, it in self.items.items()
+                    if status is None or it.get("status", "active") == status]
 
 
 class GatewayLogger:
@@ -427,9 +507,12 @@ pre{white-space:pre-wrap;word-break:break-all;background:#f6f6f6;padding:8px;bor
 <div class="card"><h3>主机状态</h3><div id="summary"></div>
 <details><summary>展开技术指标</summary><pre id="details"></pre></details></div>
 <div class="card"><h3>当前占用</h3><div id="active"></div></div>
-<div class="card"><h3>设备令牌</h3><div id="users"></div>
+<div class="card"><h3>待批准的设备</h3><div id="pending"></div>
+<label>备注 <input id="req-label" placeholder="例如：张总的 iPhone"></label>
+<button onclick="createRequest()">生成绑定申请二维码</button><pre id="newreq"></pre></div>
+<div class="card"><h3>已批准设备</h3><div id="users"></div>
 <label>备注 <input id="label" placeholder="例如：张总的 iPhone"></label>
-<button onclick="addUser()">生成新令牌</button><pre id="newtok"></pre></div>
+<button onclick="addUser()">直接生成令牌</button><pre id="newtok"></pre></div>
 <script>
 let token=sessionStorage.getItem('gw_admin')||'';
 document.getElementById('tok').value=token;
@@ -445,7 +528,7 @@ function load(){token=document.getElementById('tok').value.trim();
  }
  refresh();}
 function refresh(){sessionStorage.setItem('gw_admin',token);
- Promise.all([api('/admin/status'),api('/admin/users')]).then(([s,u])=>{
+ Promise.all([api('/admin/status'),api('/admin/users'),api('/admin/requests')]).then(([s,u,p])=>{
   document.getElementById('msg').textContent='';
   document.getElementById('summary').innerHTML=s.summary.map(x=>'<div>· '+esc(x)+'</div>').join('');
   document.getElementById('details').textContent=JSON.stringify(s.details,null,2);
@@ -453,13 +536,24 @@ function refresh(){sessionStorage.setItem('gw_admin',token);
   document.getElementById('active').innerHTML=a.length?a.map(x=>'<div>'+esc(x.label||'设备')+
    ' · '+esc(x.path||'')+' · '+Math.round(x.seconds||x.waited||0)+'s'+
    (x.rid?' <button onclick="kick(\\''+x.rid+'\\')">踢出让出通道</button>':'')+'</div>').join(''):'<div>空闲</div>';
+  document.getElementById('pending').innerHTML=p.items.length?p.items.map(it=>'<div>'+esc(it.label)+
+   ' <small>'+it.id+(it.platform?' · '+esc(it.platform):'')+(it.applied?' · 已提交申请':' · 待扫码')+'</small> '+
+   '<button onclick="decide(\\''+it.id+'\\',true)">批准</button> '+
+   '<button onclick="decide(\\''+it.id+'\\',false)">拒绝</button></div>').join(''):'<div>暂无待批准设备</div>';
   document.getElementById('users').innerHTML=u.items.map(it=>'<div>'+esc(it.label)+' <small>'+it.id+
-   (it.active?' · 使用中':'')+'</small> '+(it.enabled?
-   '<button onclick="toggle(\\''+it.id+'\\',false)">禁用</button>':'<button onclick="toggle(\\''+it.id+'\\',true)">启用</button>')+
+   (it.role==='admin'?' · 管理员':' · 普通设备')+(it.active?' · 使用中':'')+'</small> '+
+   (it.role==='admin'?'<button onclick="role(\\''+it.id+'\\',\\'device\\')">撤销管理员</button>':'<button onclick="role(\\''+it.id+'\\',\\'admin\\')">设为管理员</button>')+' '+
+   (it.enabled?'<button onclick="toggle(\\''+it.id+'\\',false)">禁用</button>':'<button onclick="toggle(\\''+it.id+'\\',true)">启用</button>')+
    ' <button onclick="revoke(\\''+it.id+'\\')">吊销</button></div>').join('');
  }).catch(e=>document.getElementById('msg').textContent='错误：'+e.message);}
 function kick(rid){api('/admin/kick',{method:'POST',headers:{'Content-Type':'application/json'},
  body:JSON.stringify({request_id:rid})}).then(load).catch(e=>alert(e.message));}
+function decide(id,ok){api('/admin/requests/'+id+'/'+(ok?'approve':'reject'),{method:'POST'}).then(load).catch(e=>alert(e.message));}
+function role(id,r){api('/admin/users/'+id,{method:'POST',headers:{'Content-Type':'application/json'},
+ body:JSON.stringify({role:r})}).then(load).catch(e=>alert(e.message));}
+function createRequest(){api('/admin/requests',{method:'POST',headers:{'Content-Type':'application/json'},
+ body:JSON.stringify({label:document.getElementById('req-label').value||'待批准设备'})}).then(d=>{
+ document.getElementById('newreq').textContent=d.connect+'（10 分钟有效，扫码后等待批准）';load();}).catch(e=>alert(e.message));}
 function toggle(id,on){api('/admin/users/'+id,{method:'POST',headers:{'Content-Type':'application/json'},
  body:JSON.stringify({enabled:on})}).then(load).catch(e=>alert(e.message));}
 function revoke(id){if(!confirm('确认吊销该设备令牌？'))return;
@@ -493,6 +587,7 @@ class Gateway:
             self.admin_hash = _hash(self.admin_token)
         self.allow_local_admin = allow_local_admin
         self.store = TokenStore(state_path)
+        self.grants = {}   # tid -> (nonce_hash, 正式令牌)，仅内存、批准后供设备一次性领取
         self.bootstrap_id = self.store.ensure_bootstrap(token, "初始设备") if token else None
         self.logger = GatewayLogger(log_path, debug_path)
         self.manager = ActiveManager(max_concurrent, max_queue, queue_timeout)
@@ -507,6 +602,64 @@ class Gateway:
         host = urllib.parse.quote(str(self.host), safe="")
         tok = urllib.parse.quote(str(token or ""), safe="")
         return f"llmbutler://connect?host={host}&port={self.port}&token={tok}"
+
+    def request_string(self, code):
+        """绑定申请码连接串：不含可用令牌，扫码后须经 owner 批准。"""
+        host = urllib.parse.quote(str(self.host), safe="")
+        return (f"llmbutler://connect?host={host}&port={self.port}"
+                f"&code={urllib.parse.quote(str(code), safe='')}&mode=request")
+
+    def create_request(self, label="待批准设备", platform="", ttl=PENDING_TTL):
+        tid, code = self.store.add(label, status="pending", platform=platform, ttl=ttl)
+        self.logger.log("request_create", token_id=tid, label=label)
+        return {"id": tid, "code": code, "connect": self.request_string(code), "ttl": ttl}
+
+    def approve_request(self, tid):
+        """批准绑定申请：生成正式令牌并暂存，仅设备用申请码+nonce 一次性领取。"""
+        with self.store.lock:
+            it = self.store.items.get(tid)
+            if not it or it.get("status") != "pending" or not it.get("applied"):
+                return None
+            plain = secrets.token_urlsafe(24)
+            if not self.store.activate(tid, _hash(plain)):
+                return None
+            self.grants[tid] = (it.get("nonce_hash"), plain)
+            self.logger.log("request_approve", token_id=tid, label=it.get("label", ""))
+            return plain
+
+    def reject_request(self, tid):
+        with self.store.lock:
+            self.grants.pop(tid, None)
+            ok = self.store.revoke(tid)
+            if ok:
+                self.logger.log("request_reject", token_id=tid)
+            return ok
+
+    def request_status(self, tid, code):
+        with self.store.lock:
+            self.store._purge_expired()
+            it = self.store.items.get(tid)
+            if not it or not code or not secrets.compare_digest(_hash(code), str(it.get("orig_hash") or it.get("hash"))):
+                return {"status": "expired", "message": "申请码无效或已过期，请重新扫码"}
+            st = it.get("status")
+            if st == "pending":
+                return {"status": "pending", "message": "等待主机所有者批准"}
+            return {"status": "active", "message": "已批准，请领取设备令牌"}
+
+    def claim_request(self, tid, code, nonce):
+        """设备领取正式令牌：必须同时持有申请码与本机生成的 nonce。"""
+        with self.store.lock:
+            grant = self.grants.get(tid)
+            it = self.store.items.get(tid)
+            if not grant or not it or not code or not nonce:
+                return None
+            if not secrets.compare_digest(_hash(code), str(it.get("orig_hash") or "")):
+                return None
+            if not secrets.compare_digest(_hash(nonce), str(grant[0] or "")):
+                return None
+            del self.grants[tid]
+            self.logger.log("request_claim", token_id=tid)
+            return grant[1]
 
     def serve(self):
         def make_handler(*a, **kw):
@@ -575,14 +728,23 @@ class Handler(BaseHTTPRequestHandler):
         elif self.gw.admin_token and secrets.compare_digest(tok, self.gw.admin_token):
             return "admin"
         dev = self.gw.store.lookup(tok)
-        return {"role": "device", **dev} if dev else None
+        return dev if dev else None
+
+    def _is_admin(self, auth):
+        return auth == "admin" or (isinstance(auth, dict) and auth.get("role") == "admin")
 
     def _need_admin(self):
         a = self._auth()
-        if a != "admin":
+        if not self._is_admin(a):
             self._json(401, {"error": "需要管理口令"})
             return False
         return True
+
+    def _pending_denied(self, auth):
+        if isinstance(auth, dict) and auth.get("role") == "pending":
+            self._json(403, {"error": "等待主机所有者批准，批准后再试"})
+            return True
+        return False
 
     def _read_body(self):
         try:
@@ -622,22 +784,33 @@ class Handler(BaseHTTPRequestHandler):
                     peer in ("127.0.0.1", "::1", "localhost", "::ffff:127.0.0.1")):
                 return self._json(200, {"token": self.gw.admin_token})
             return self._json(403, {"error": "仅本机可直接获取管理口令"})
+        m = re.match(r"^/v1/requests/(d-[0-9a-f]+)$", path)
+        if m:
+            h = self.headers.get("Authorization") or ""
+            code = h[7:].strip() if h.startswith("Bearer ") else ""
+            return self._json(200, self.gw.request_status(m.group(1), code))
         a = self._auth()
         if not a:
             return self._json(401, {"error": "令牌无效或已禁用"})
+        if self._pending_denied(a):
+            return
         if path == "/v1/status":
             st = self.gw.status()
             return self._json(200, {"summary": st["summary"], "details": st["details"],
                                     "queue_position": st["queue"][0]["position"] if st["queue"] else 0})
         if path == "/admin/status":
-            if a != "admin":
+            if not self._is_admin(a):
                 return self._json(403, {"error": "需要管理口令"})
             return self._json(200, self.gw.status())
         if path == "/admin/users":
-            if a != "admin":
+            if not self._is_admin(a):
                 return self._json(403, {"error": "需要管理口令"})
             active = {x["token_id"] for x in self.gw.manager.snapshot()["active"]}
             return self._json(200, {"items": self.gw.store.list_items(active)})
+        if path == "/admin/requests":
+            if not self._is_admin(a):
+                return self._json(403, {"error": "需要管理口令"})
+            return self._json(200, {"items": self.gw.store.list_items(status="pending")})
         if path in ("/health", "/props", "/v1/models"):
             up = self._proxy(path)
             if up is None:
@@ -652,12 +825,47 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = self.path.split("?", 1)[0]
-        a = self._auth()
-        if not a:
-            return self._json(401, {"error": "令牌无效或已禁用"})
         try:
+            if path == "/v1/requests":
+                d = json.loads(self._read_body() or b"{}")
+                res = self.gw.store.apply_request(
+                    d.get("code"), d.get("label"), d.get("platform", ""), d.get("nonce", ""))
+                if not res:
+                    return self._json(403, {"error": "申请码无效、已过期或已被使用"})
+                self.gw.logger.log("request_apply", token_id=res["id"], label=d.get("label", ""))
+                return self._json(200, res)
+            m = re.match(r"^/v1/requests/(d-[0-9a-f]+)/claim$", path)
+            if m:
+                h = self.headers.get("Authorization") or ""
+                code = h[7:].strip() if h.startswith("Bearer ") else ""
+                d = json.loads(self._read_body() or b"{}")
+                tok = self.gw.claim_request(m.group(1), code, d.get("nonce", ""))
+                if not tok:
+                    return self._json(403, {"error": "尚未批准或领取凭证不匹配"})
+                return self._json(200, {"status": "active", "token": tok,
+                                        "connect": self.gw.connect_string(tok)})
+            a = self._auth()
+            if not a:
+                return self._json(401, {"error": "令牌无效或已禁用"})
+            if self._pending_denied(a):
+                return
+            if path == "/admin/requests":
+                if not self._is_admin(a):
+                    return self._json(403, {"error": "需要管理口令"})
+                d = json.loads(self._read_body() or b"{}")
+                return self._json(200, self.gw.create_request(
+                    d.get("label", "待批准设备"), d.get("platform", ""), d.get("ttl", PENDING_TTL)))
+            m = re.match(r"^/admin/requests/(d-[0-9a-f]+)/(approve|reject)$", path)
+            if m:
+                if not self._is_admin(a):
+                    return self._json(403, {"error": "需要管理口令"})
+                tid, action = m.group(1), m.group(2)
+                ok = (self.gw.approve_request(tid) is not None
+                      if action == "approve" else self.gw.reject_request(tid))
+                return self._json(200 if ok else 404,
+                                  {"ok": bool(ok), "status": "active" if action == "approve" and ok else "rejected"})
             if path == "/admin/users":
-                if a != "admin":
+                if not self._is_admin(a):
                     return self._json(403, {"error": "需要管理口令"})
                 d = json.loads(self._read_body() or b"{}")
                 tid, plain = self.gw.store.add(d.get("label", "设备"))
@@ -666,25 +874,34 @@ class Handler(BaseHTTPRequestHandler):
                                         "connect": self.gw.connect_string(plain)})
             m = re.match(r"^/admin/users/(d-[0-9a-f]+)$", path)
             if m:
-                if a != "admin":
+                if not self._is_admin(a):
                     return self._json(403, {"error": "需要管理口令"})
                 d = json.loads(self._read_body() or b"{}")
-                ok = self.gw.store.set_enabled(m.group(1), bool(d.get("enabled", True)))
+                tid = m.group(1)
+                if "role" in d:
+                    if a != "admin":
+                        return self._json(403, {"error": "只有所有者可变更管理员角色"})
+                    ok = self.gw.store.set_role(tid, d.get("role"))
+                    if not ok:
+                        return self._json(404, {"error": "设备不存在"})
+                    self.gw.logger.log("role_change", token_id=tid, role=d.get("role"))
+                    return self._json(200, {"ok": True})
+                ok = self.gw.store.set_enabled(tid, bool(d.get("enabled", True)))
                 if not ok:
                     return self._json(404, {"error": "设备不存在"})
                 if not d.get("enabled", True):
-                    self.gw.manager.kick(token_id=m.group(1))
-                self.gw.logger.log("token_toggle", token_id=m.group(1), enabled=bool(d.get("enabled", True)))
+                    self.gw.manager.kick(token_id=tid)
+                self.gw.logger.log("token_toggle", token_id=tid, enabled=bool(d.get("enabled", True)))
                 return self._json(200, {"ok": True})
             if path == "/admin/kick":
-                if a != "admin":
+                if not self._is_admin(a):
                     return self._json(403, {"error": "需要管理口令"})
                 d = json.loads(self._read_body() or b"{}")
                 kicked = self.gw.manager.kick(rid=d.get("request_id"), token_id=d.get("token_id"))
                 self.gw.logger.log("kick", rid=d.get("request_id"), token_id=d.get("token_id"), kicked=kicked)
                 return self._json(200, {"kicked": kicked})
             if path == "/admin/diag":
-                if a != "admin":
+                if not self._is_admin(a):
                     return self._json(403, {"error": "需要管理口令"})
                 d = json.loads(self._read_body() or b"{}")
                 if d.get("enabled", True):
@@ -697,7 +914,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.gw.logger.log("diag_change", level="L1", status=self.gw.logger.status())
                 return self._json(200, self.gw.logger.status())
             if path == "/admin/logs/clear":
-                if a != "admin":
+                if not self._is_admin(a):
                     return self._json(403, {"error": "需要管理口令"})
                 self.gw.logger.clear_debug()
                 return self._json(200, {"ok": True})
@@ -722,7 +939,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_DELETE(self):
         path = self.path.split("?", 1)[0]
-        if self._auth() != "admin":
+        if not self._is_admin(self._auth()):
             return self._json(401, {"error": "需要管理口令"})
         m = re.match(r"^/admin/users/(d-[0-9a-f]+)$", path)
         if m and self.gw.store.revoke(m.group(1)):

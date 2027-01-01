@@ -51,7 +51,7 @@
 | 视觉投影 | `mmproj-BF16.gguf`（仅视觉档加载） |
 | 客户端 | Python 3.10+，**仅标准库**，零第三方依赖 |
 | 文档读取 | 优先 PyMuPDF / pdfplumber / pypdf / pdftotext / python-docx / openpyxl / python-pptx；缺库时用内置 `zipfile` + XML 兜底；旧格式走 macOS `textutil` 或 `libreoffice` |
-| 测试 | 标准库 `unittest` + `pty` + `ThreadingHTTPServer` mock SSE + 迷你 VT 模拟器，298 项 |
+| 测试 | 标准库 `unittest` + `pty` + `ThreadingHTTPServer` mock SSE + 迷你 VT 模拟器，303 项 |
 | 平台 | macOS / Linux（Windows 未验证） |
 
 ## 快速开始
@@ -178,15 +178,19 @@ ln -sf "$(pwd)/qwen4-chat.py" ~/tools/qwen4-chat.py
 ~/tools/butler-srv-start --local            # 仅本机（默认优先 Tailscale，不可用时自动退回本机）
 ~/tools/butler-srv-status                   # 中文结论第一层
 ~/tools/butler-srv-status --details         # 展开技术指标
-~/tools/butler-srv-connect                  # 连接串 + 二维码路径
-~/tools/butler-srv-connect --new-device "我的 iPad"  # 为新设备生成独立令牌
+~/tools/butler-srv-connect                  # 本机初始连接串 + 二维码路径
+~/tools/butler-srv-connect --request "我的手机"  # 生成 10 分钟一次性申请二维码（推荐）
+~/tools/butler-srv-connect --pending        # 查看待批准设备
+~/tools/butler-srv-connect --approve <ID>   # 批准绑定申请（--reject 拒绝）
 ~/tools/butler-srv-admin                    # 本机免密直达管理页
 ~/tools/butler-srv-stop                     # 一起停止
 ```
 
 首次启动自动完成：探测网络（Tailscale → 本机，绝不默认公网暴露）、生成独立设备令牌与管理口令、写入 `~/.qwen4-chats/gateway.json`（仅 SHA-256 摘要）与 `gateway-access.txt`（0600）、生成 `connect.png` 二维码（零第三方依赖）。非本机监听时还会附加 `127.0.0.1` 回环监听，保证 Tailscale 断开时本机管理页与本机访问仍可用。
 
-`qwen4chat/gateway.py` 是给手机 App 用的极轻转发层：**只转发** OpenAI 兼容接口（`/v1/chat/completions` SSE、`/v1/models`、`/props`、`/health`），不执行工具、不跑模型、不落盘会话或正文；llama-server 仍只监听 `127.0.0.1`，本机 CLI 行为不变。管理页提供设备列表、启停/吊销、当前占用与「踢出让出通道」（关闭上游连接，让 llama-server 释放槽位）。`/v1/status` 返回中文结论层与可展开的技术指标层（视觉档、排队、速度、内存/swap、缓存占用）。日志默认只记元数据（L0），诊断模式限时开启（L1），正文排障模式永不默认开启（L2），可用 `clear-debug-logs` 一键清除。
+**设备准入需 owner 批准**：`--request` 生成的 `request.png` 只含一次性申请码（10 分钟有效），不含可用令牌；手机扫码提交申请后进入 `pending`，业务请求一律 403「等待主机所有者批准」。owner/管理员在管理页点「批准」（或 `butler-srv-connect --approve`）后，设备凭申请码 + 本机 nonce 一次性领取正式令牌。owner 由主机侧部署确立，管理员由 owner 从已批准设备提升（可撤销），管理员不能变更角色或 owner 凭证。
+
+`qwen4chat/gateway.py` 是给手机 App 用的极轻转发层：**只转发** OpenAI 兼容接口（`/v1/chat/completions` SSE、`/v1/models`、`/props`、`/health`），不执行工具、不跑模型、不落盘会话或正文；llama-server 仍只监听 `127.0.0.1`，本机 CLI 行为不变。**控制面与业务面故障域隔离**：`/v1/status` 与 `/admin/*` 不占模型槽位、不排队、使用独立短超时，模型卡死或未启动时仍可看中文状态、审批设备与踢人。管理页提供待批准审批、角色管理、设备启停/吊销、当前占用与「踢出让出通道」（关闭上游连接，让 llama-server 释放槽位）。日志默认只记元数据（L0），诊断模式限时开启（L1），正文排障模式永不默认开启（L2），可用 `clear-debug-logs` 一键清除。
 
 排障时仍可单独起停模型（`qwen4-start.sh` / `qwen4-stop.sh`）或手动调用 `qwen4-gateway.py`；`QWEN4_GATEWAY_*` 环境变量仅作为可选覆盖保留，不属于用户主流程。
 
@@ -244,7 +248,7 @@ llm-butler/
 │   ├── commands.py         # 斜杠命令、compact/undo/retry
 │   └── app.py              # 工具循环、CLI 解析、main
 ├── scripts/                # butler-srv-* 用户命令 + qwen4-* 兼容/排障脚本
-├── tests/                  # 298 项回归测试
+├── tests/                  # 303 项回归测试
 ├── .github/workflows/      # GitHub Actions：每次推送自动跑全量测试
 ├── qwen4-chat-手册.md      # 详细使用手册
 ├── LICENSE                 # MIT
@@ -283,7 +287,7 @@ llm-butler/
 ## 测试
 
 ```sh
-python3 -m unittest discover -s tests          # 298 项，约 90 秒
+python3 -m unittest discover -s tests          # 303 项，约 90 秒
 python3 -m unittest discover -s tests -p "test_tools.py"
 ```
 

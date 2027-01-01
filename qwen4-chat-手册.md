@@ -521,7 +521,7 @@ cp ~/tools/qwen4-chat.py.bak-20270101-0220 ~/tools/qwen4-chat.py
 
 ```sh
 cd ~/projects/qwen4-chat
-python3 -m unittest discover -s tests        # 298 项，约 90 秒
+python3 -m unittest discover -s tests        # 303 项，约 90 秒
 python3 -m unittest discover -s tests -p "test_tools.py"   # 只跑某个文件
 ```
 
@@ -536,6 +536,7 @@ python3 -m unittest discover -s tests -p "test_tools.py"   # 只跑某个文件
 | `test_gateway.py` | 令牌存储（仅摘要）、L0/L1/L2 分层日志与过期、排队与踢人释放槽位、主机状态中文结论与指标、HTTP 鉴权/SSE 转发/上游鉴权/设备管理/踢人后排队请求继续执行 |
 | `test_qr.py` | 二维码定位/时序/格式结构、PNG 生成、版本 1–9 真实解码（有 OpenCV 时）、容量与中文 UTF-8 |
 | `test_service.py` | 自动配置与 0600 凭证、网络自动探测、沙箱变量剥离、真实接入层起停、中文状态与指标、本机免密管理页、扫码与新增设备令牌 |
+| `test_approval.py` | 申请码一次性与过期清理、pending 业务请求 403、owner 批准与设备 nonce 一次性领取、管理员角色与 owner 边界、模型宕机时控制面仍可用、`butler-srv-connect` 审批辅助 |
 | `test_table.py` | CSV/TSV/XLSX 读取（共享字符串、内联字符串、多表、缺 `r` 属性、GBK/BOM、错误）、overview、筛选/分组/聚合/排序/截断、导出 `.xlsx` 与 `.csv`、拒绝覆盖、`docs.extract` 回读、`table` 工具按需确认与确认框预览 |
 | `test_write_safety.py` | 备份与保留份数、权限保留、原子写、语法检查与回滚、自改检测、diff 预览、确认框布局 |
 | `test_commands.py` | 各斜杠命令、`/compact` `/undo` `/retry`、CLI 解析 |
@@ -553,14 +554,15 @@ python3 -m unittest discover -s tests -p "test_tools.py"   # 只跑某个文件
 ```sh
 ~/tools/butler-srv-start [--vision] [--local|--lan|--tailscale] [--port N]
 ~/tools/butler-srv-status [--details]
-~/tools/butler-srv-connect [--new-device "备注"] [--open]
+~/tools/butler-srv-connect [--request "备注"] [--pending] [--approve ID | --reject ID] [--new-device "备注"] [--open]
 ~/tools/butler-srv-admin [--print]
 ~/tools/butler-srv-stop
 ```
 
 - `start` 默认同时启动模型与接入层；首次运行自动生成 `~/.qwen4-chats/gateway.json`（仅摘要）、`gateway-access.txt`（0600，含连接串与管理口令）、`connect.png`（App 扫码二维码）。网络默认优先 Tailscale 私有网络，探测不到则退回 `127.0.0.1`，绝不默认公网暴露；监听非本机地址时另开 `127.0.0.1` 回环监听，保证本机管理不受外部网络状态影响。
 - `status` 第一层只给中文结论（如「一切正常，可以随时使用」「视觉未启用，暂不能发图」「主机内存较紧张」）；`--details` 才展开模型、视觉、上下文、槽位、排队、速度、内存与缓存等技术指标。
-- `connect` 显示连接串与二维码路径；`--new-device` 通过管理接口为新手机/平板签发独立令牌，不影响已绑定设备。
+- `connect` 显示连接串与二维码路径；推荐 `--request` 生成 10 分钟一次性申请二维码（`request.png`，不含可用令牌），手机扫码提交申请后由 owner 在管理页批准或 `butler-srv-connect --approve <ID>` 批准，设备凭申请码与本机 nonce 一次性领取正式令牌；`--pending` 查看待批准设备；`--new-device` 为 owner 在主机前直接签发令牌（跳过审批，兼容旧用法）。owner 由主机侧部署确立，管理员由 owner 从已批准设备提升且不可变更角色或 owner 凭证。
+- 控制面与业务面故障域隔离：`/v1/status` 与 `/admin/*` 不占模型槽位、不排队，模型未就绪或卡死时仍可查看中文状态、审批设备与踢人。
 - `admin` 在本机默认浏览器打开 `http://127.0.0.1:<port>/admin`，由回环专用接口 `/admin/local-token` 自动填入管理口令；该接口对非本机请求返回 403，口令不出现在 URL 中。
 - `stop` 一起停止接入层与模型；单独起停模型仍可用 `qwen4-start.sh` / `qwen4-stop.sh` 作排障手段。
 - 同族辅助命令：`butler-srv-stat`（最近请求速度/token 统计）、`butler-srv-mem`（内存/swap 速览）、`butler-srv-cc`（用本地模型启动 Claude Code）；旧名 `qwen4-stat.sh` 等软链仍指向新文件，不影响老习惯。聊天主程序保持 `qwen4-chat.py` 不变。
