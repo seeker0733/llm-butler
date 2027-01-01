@@ -5,7 +5,7 @@ import shutil
 import tempfile
 import unittest
 
-from helpers import MockServer, PtyTestMixin, set_base, strip_ansi
+from helpers import MockServer, PtyTestMixin, ScreenWatcher, set_base, strip_ansi
 
 UNREACHABLE = "http://127.0.0.1:9/v1"
 
@@ -188,6 +188,42 @@ class ConfirmTest(unittest.TestCase, PtyTestMixin):
         self.assertFalse(os.path.exists(self._abs(marker)))
         tool_msgs = [m for m in srv.requests[1]["messages"] if m.get("role") == "tool"]
         self.assertIn("用户拒绝", tool_msgs[0]["content"])
+        s.send("/exit\r")
+        self.wait(s, "bye")
+
+    def test_arrow_redraw_keeps_block_in_place(self):
+        """上下键重绘选项时，选项块不应逐次上移、提示行不应重复；长命令把选项挤到
+        滚动区底行（重绘时触发滚动）也一样。"""
+        cmd = "echo " + " ".join(f"part{i}" for i in range(1, 160))
+        srv = self._srv([
+            {"tool_calls": [{"id": "c1", "name": "run_command",
+                             "arguments": json.dumps({"command": cmd})}]},
+            {"chunks": [("content", "好")]},
+        ])
+        s = self._start()
+        w = ScreenWatcher(rows=24, cols=80)
+        s.send("跑\r")
+        self.wait(s, "1. 允许本次")
+        s.read(0.2)
+        w.pump(s)
+        for key in ("\x1b[B", "\x1b[B", "\x1b[A", "\x1b[B", "\x1b[A", "\x1b[A"):
+            s.send(key)
+            s.read(0.15)
+            w.pump(s)
+        screen = w.vt.text()
+        hint = "↑↓ 选择 · 数字键直选 · Enter 确认 · Esc 取消"
+        self.assertEqual(screen.count(hint), 1, screen)
+        self.assertEqual(screen.count("1. 允许本次"), 1, screen)
+        self.assertEqual(screen.count("2. 本会话总是允许 run_command"), 1, screen)
+        self.assertEqual(screen.count("3. 拒绝并说明原因"), 1, screen)
+        lines = [ln.rstrip() for ln in screen.split("\n")]
+        i = next(k for k, ln in enumerate(lines) if "1. 允许本次" in ln)
+        self.assertIn("2. 本会话总是允许 run_command", lines[i + 1])
+        self.assertIn("3. 拒绝并说明原因", lines[i + 2])
+        self.assertTrue(lines[i + 3].startswith(hint), lines[i + 3])
+        # 光标停在提示行，清行后不再有残留
+        s.send("\x1b")
+        self.wait(s, "已取消（视为拒绝）")
         s.send("/exit\r")
         self.wait(s, "bye")
 

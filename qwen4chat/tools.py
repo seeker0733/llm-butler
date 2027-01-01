@@ -579,6 +579,20 @@ def _draw_box(title, content):
         print(ln)
 
 
+def _fit_disp(text, width):
+    """把单行文本截到不超过 width 列（CJK 占 2 列），超出以 … 结尾。"""
+    if width <= 0 or _disp_width(text) <= width:
+        return text
+    out, w = [], 0
+    for ch in text:
+        cw = _char_width(ch)
+        if w + cw > width - 1:
+            break
+        out.append(ch)
+        w += cw
+    return "".join(out) + "…"
+
+
 def _pick(options, default=0, hint="↑↓ 选择 · 数字键直选 · Enter 确认 · Esc 取消"):
     """TTY 下用 ↑↓ / 数字键 / Enter / Esc 选择；返回选中的下标（0 起），Esc/EOF 返回 None。"""
     fd = sys.stdin.fileno()
@@ -590,20 +604,27 @@ def _pick(options, default=0, hint="↑↓ 选择 · 数字键直选 · Enter �
     new[6][termios.VTIME] = 0
     sel = default
     drawn = 0
+    # 每项与提示都压成单行（窄终端截断），保证“一行一项”的计数不被折行打乱
+    cols = shutil.get_terminal_size((80, 24)).columns
+    labels = [_fit_disp(str(t), cols - 8) for t in options]
+    hint = _fit_disp(hint, max(10, cols - 1))
 
     def draw():
         nonlocal drawn
         out = []
         if drawn:
             out.append(f"\033[{drawn}A\r")
-        for i, text in enumerate(options):
+        for i, text in enumerate(labels):
             out.append("\033[K")
             if i == sel:
                 out.append("  " + _c("1;36", "❯") + " " + _c("1", f"{i + 1}. {text}") + "\n")
             else:
                 out.append("    " + f"{i + 1}. {text}\n")
         out.append("\033[K" + _c("2", hint))
-        drawn = len(options) + 1
+        # 光标停在提示行（没有换行），提示行上面依次是 n 个选项行；
+        # 从提示行上移 n 行即回到首选项行。写多行时若在滚动区底行触发滚动，
+        # 整个块仍贴着底行排列、光标仍在提示行，所以这个行数始终成立。
+        drawn = len(labels)
         sys.stdout.write("".join(out))
         sys.stdout.flush()
 

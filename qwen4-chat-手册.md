@@ -466,7 +466,7 @@ python3 -m unittest discover -s tests -p "test_tools.py"   # 只跑某个文件
 | `test_media.py` | `/img` 参数解析、图片编码与大小限制、剪贴板读取 |
 | `test_pty.py` | 命令菜单（20 条/前缀过滤/无匹配/↑↓ 选择/Esc）、Tab 补全、光标编辑、宽字符、窄终端、历史跨会话 |
 | `test_multiline.py` | Shift/Alt/Ctrl+Enter（CSI u）、`ESC CR`、`Ctrl+J`、modifyOtherKeys、`\` 续行、跨行退格、括号粘贴、多行历史、管道模式 |
-| `test_confirm.py` | 确认框真实按键：默认允许、数字键 2 总是允许、3 拒绝并回传原因、↑↓ 与 Esc、`y/a/n`、语法错误回滚 |
+| `test_confirm.py` | 确认框真实按键：默认允许、数字键 2 总是允许、3 拒绝并回传原因、↑↓ 与 Esc、`y/a/n`、语法错误回滚、长命令下上下键重绘不漂移/不重复提示 |
 | `test_screen.py` | DECSTBM 建立/恢复、长回答滚动无状态栏残留、慢流时状态栏显示与清除、光标在最后一行时夹回区域内（启动/缩放）、退出不跳回左上角 |
 
 ### 15.3 配套脚本的参数化

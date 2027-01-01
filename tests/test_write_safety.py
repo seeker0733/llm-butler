@@ -296,6 +296,14 @@ class PreviewTest(unittest.TestCase):
         self.assertTrue(any("长" in p for p in plain))
         self.assertGreater(len(plain), len(content) + 2)  # 长行被折行
 
+    def test_fit_disp_truncates_single_line(self):
+        from qwen4chat import ui
+        self.assertEqual(tools._fit_disp("abc", 5), "abc")
+        self.assertEqual(tools._fit_disp("中文中文", 5), "中文…")   # 4 + … = 5 列
+        self.assertEqual(ui._disp_width(tools._fit_disp("a" * 50, 10)), 10)
+        self.assertEqual(ui._disp_width(tools._fit_disp("长" * 50, 11)), 11)
+        self.assertEqual(tools._fit_disp("abc", 0), "abc")        # width<=0 视为不限宽
+
     def test_confirm_non_tty_denies(self):
         out = StringIO()
         with redirect_stdout(out):
