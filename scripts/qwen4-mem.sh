@@ -1,8 +1,9 @@
 #!/bin/zsh
 # qwen4-mem.sh — 内存 / swap 速览（macOS，只读，不改任何设置）
 # 用法：
-#   ~/qwen4-mem.sh        输出一次
-#   ~/qwen4-mem.sh -w     每 2 秒刷新（Ctrl+C 退出）
+#   qwen4-mem.sh        输出一次
+#   qwen4-mem.sh -w     每 2 秒刷新（Ctrl+C 退出）
+# 环境变量（可选）：QWEN4_PORT（默认 8080）、QWEN4_CACHE_DIR（默认 ~/tools/qwen4-cache）
 set -u
 
 render() {
@@ -71,12 +72,13 @@ print()
 print("=== Qwen4 相关 ===")
 pid = sh("pgrep -x llama-server | head -1").strip()
 if pid:
-    props = sh("curl -s -m 2 http://127.0.0.1:8080/props")
+    port = os.environ.get("QWEN4_PORT") or "8080"
+    props = sh(f"curl -s -m 2 http://127.0.0.1:{port}/props")
     nctx = re.search(r'"n_ctx"\s*:\s*(\d+)', props)
     print(f"llama-server : 运行中 PID {pid} | n_ctx {nctx.group(1) if nctx else '?'}")
 else:
     print("llama-server : 未运行")
-cache = os.path.expanduser("~/tools/qwen4-cache")
+cache = os.environ.get("QWEN4_CACHE_DIR") or os.path.expanduser("~/tools/qwen4-cache")
 if os.path.isdir(cache):
     sz = 0
     for root, _, files in os.walk(cache):

@@ -1,10 +1,11 @@
 #!/bin/zsh
 # qwen4-stop.sh — 停止本地 Qwen4（llama-server）
-# 用法：~/tools/qwen4-stop.sh
+# 用法：qwen4-stop.sh
+# 环境变量（可选）：QWEN4_PIDFILE（默认 ~/tools/qwen4.pid）、QWEN4_STOP_PATTERN（默认按模型名匹配进程）
 set -u
 
-PIDFILE="$HOME/tools/qwen4.pid"
-PATTERN="llama-server.*Qwen4-35B-A3B-abliterated"
+PIDFILE="${QWEN4_PIDFILE:-$HOME/tools/qwen4.pid}"
+PATTERN="${QWEN4_STOP_PATTERN:-llama-server.*Qwen4-35B-A3B-abliterated}"
 
 pids=()
 if [ -f "$PIDFILE" ]; then

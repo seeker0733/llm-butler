@@ -1,19 +1,19 @@
 # qwen4-chat 使用手册
 
-> 适用版本：`~/tools/qwen4-chat.py`（2027-01-01 版，约 1740 行，零第三方依赖）
+> 适用版本：qwen4-chat 0.2.0（仓库 `~/projects/qwen4-chat`，`~/tools/` 下为符号链接；约 2600 行、10 个模块，零第三方依赖）
 > 对接服务：本地 llama.cpp `llama-server`（默认 `http://127.0.0.1:8080/v1`）
 
 ---
 
 ## 1. 简介
 
-`qwen4-chat.py` 是一个单文件终端对话客户端，用于和本地运行的 Qwen4 模型交互。主要能力：
+`qwen4-chat.py` 是一个终端对话 / 轻量 agent 客户端，用于和本地运行的 Qwen4 模型交互。主要能力：
 
 - 多轮对话、流式输出、思考开关、速度统计
 - 上下文用量查看与摘要压缩
 - 会话保存 / 恢复 / 列表 / 导出（Q4C1 非明文格式）
 - 文件上下文、图片输入（路径或剪贴板，需视觉档）
-- 工具 / 函数调用（模型可调用本地文件、搜索、网页、写文件、执行命令）
+- 工具 / 函数调用（模型可调用本地文件、搜索、网页、写文件、执行命令；CC 风格确认框；写入前 diff、自动备份、语法检查与失败回滚）
 - 系统提示与预设、模型切换
 - 服务端启动参数查询
 - 输入历史（默认仅内存，可选加密持久化）
@@ -355,16 +355,16 @@
 
 | 路径 | 说明 |
 |---|---|
-| `~/tools/qwen4-chat.py` | 主脚本 |
-| `~/tools/qwen4-chat.py.bak-20270101-0220` | 优化前备份 |
-| `~/tools/qwen4-start.sh` | 启动服务（默认文本档 + 96K；`--vision` 视觉档 + 64K；`QWEN4_CTX` 可覆盖） |
-| `~/tools/qwen4-stop.sh` | 停止服务 |
+| `~/projects/qwen4-chat/` | 代码仓库（git，MIT）：`qwen4-chat.py` 入口、`qwen4chat/` 包（10 个模块）、`scripts/`、`tests/`、README、本手册 |
+| `~/tools/qwen4-chat.py`、`~/tools/qwen4-*.sh` | 指向仓库文件的符号链接（旧命令照常可用） |
+| `~/tools/qwen4-chat.py.bak-*` | 拆分前的单文件备份（保留不动） |
 | `~/tools/qwen4.pid` / `qwen4.cmd` | 服务 PID 与启动参数记录 |
 | `~/tools/qwen4.log` | 服务日志 |
 | `~/tools/qwen4-cache/` | 磁盘 prompt 缓存（可删） |
 | `~/.qwen4-chats/*.json` | 会话文件（Q4C1 非明文） |
 | `~/.qwen4-chats/*.md` | `/export` 导出的明文 Markdown |
 | `~/.qwen4-chats/.history` | 输入历史（仅 `QWEN4_INPUT_HIST=1` 时写入，Q4C1 格式） |
+| `~/.qwen4-chats/backups/` | `write_file` 覆盖前的原文件备份（每个目标保留最近 20 份） |
 
 ---
 
@@ -433,3 +433,51 @@ cp ~/tools/qwen4-chat.py.bak-20270101-0220 ~/tools/qwen4-chat.py
 ❯ /export ~/Desktop/chat.md
 ❯ /exit
 ```
+
+---
+
+## 15. 仓库、测试与二次开发
+
+### 15.1 仓库与模块
+
+代码在 `~/projects/qwen4-chat`（git 仓库，公开于 GitHub，MIT 许可），`~/tools/` 下的 `qwen4-chat.py` 与 `qwen4-*.sh` 是指向仓库文件的符号链接。模块划分见仓库 `README.md` 的“目录结构”：`config`（配置/state）、`ui`（样式/渲染/状态栏）、`store`（会话/历史）、`server`（服务探测/参数）、`client`（流式请求/消息组装）、`media`（图片）、`tools`（工具/确认框/写入安全）、`lineedit`（行编辑器）、`commands`（斜杠命令）、`app`（主流程）。`app` 与 `commands` 互相引用，用函数内延迟导入避免循环依赖。
+
+### 15.2 运行回归测试
+
+```sh
+cd ~/projects/qwen4-chat
+python3 -m unittest discover -s tests        # 178 项，约 70 秒
+python3 -m unittest discover -s tests -p "test_tools.py"   # 只跑某个文件
+```
+
+测试不依赖真实模型服务：`tests/helpers.py` 提供临时会话目录、mock llama-server（可编排流式分片/思考/工具调用/错误/慢速延迟）、`pty` 会话驱动和迷你 VT 模拟器。覆盖：
+
+| 文件 | 覆盖内容 |
+|---|---|
+| `test_store.py` | Q4C1 往返、会话保存/加载/旧格式迁移、输入历史 JSON 持久化、导出 |
+| `test_ui.py` | 去色、显示宽度、Markdown 渲染跨分片、非 TTY 不启用滚动区 |
+| `test_tools.py` | 6 个工具的实现与错误、`run_tool_call` 参数校验/非 TTY 拒绝/中断 |
+| `test_write_safety.py` | 备份与保留份数、权限保留、原子写、语法检查与回滚、自改检测、diff 预览、确认框布局 |
+| `test_commands.py` | 各斜杠命令、`/compact` `/undo` `/retry`、CLI 解析 |
+| `test_chat.py` | 流式/思考分隔/错误负载/HTTP 错误/连接失败、工具循环与 8 轮上限、`/retry` 回滚、图片发送 |
+| `test_media.py` | `/img` 参数解析、图片编码与大小限制、剪贴板读取 |
+| `test_pty.py` | 命令菜单（20 条/前缀过滤/无匹配/↑↓ 选择/Esc）、Tab 补全、光标编辑、宽字符、窄终端、历史跨会话 |
+| `test_multiline.py` | Shift/Alt/Ctrl+Enter（CSI u）、`ESC CR`、`Ctrl+J`、modifyOtherKeys、`\` 续行、跨行退格、括号粘贴、多行历史、管道模式 |
+| `test_confirm.py` | 确认框真实按键：默认允许、数字键 2 总是允许、3 拒绝并回传原因、↑↓ 与 Esc、`y/a/n`、语法错误回滚 |
+| `test_screen.py` | DECSTBM 建立/恢复、长回答滚动无状态栏残留、慢流时状态栏显示与清除 |
+
+### 15.3 配套脚本的参数化
+
+`scripts/` 下脚本的所有个人路径都可用环境变量覆盖，默认值保持原样（见 `README.md` 环境变量表）。例如换模型或换端口：
+
+```sh
+QWEN4_MODEL=~/gguf/other.gguf QWEN4_PORT=8081 ./scripts/qwen4-start.sh
+QWEN4_PORT=8081 ./scripts/qwen4-cc.sh
+QWEN4_LOG=~/tools/qwen4.log ./scripts/qwen4-stat.sh
+```
+
+### 15.4 修改代码的注意点
+
+- 改完先跑一遍 `python3 -m unittest discover -s tests`。
+- 让模型改代码时，`write_file` 会显示 diff、自动备份并做语法检查；改到 `qwen4-chat.py` 或 `qwen4chat/` 包内文件会提示“重启后生效”，退出时再提醒一次。
+- 备份在 `~/.qwen4-chats/backups/`，需要手工回退时把对应 `.bak` 复制回目标路径即可（注意备份文件名里的 8 位路径哈希用于区分同名文件）。

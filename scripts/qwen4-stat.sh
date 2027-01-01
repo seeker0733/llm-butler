@@ -1,12 +1,13 @@
 #!/bin/zsh
 # qwen4-stat.sh — 查看本地 Qwen4（llama-server）最近请求的速度 / token 统计
-# 数据来源：~/tools/qwen4.log（llama-server 每次请求都会打印 timings）
+# 数据来源：llama-server 日志（llama-server 每次请求都会打印 timings）
 # 用法：
-#   ~/qwen4-stat.sh          显示最近一次完成的请求 + 当前是否在跑
-#   ~/qwen4-stat.sh -w       每 2 秒刷新（看实时生成速度）
+#   qwen4-stat.sh          显示最近一次完成的请求 + 当前是否在跑
+#   qwen4-stat.sh -w       每 2 秒刷新（看实时生成速度）
+# 环境变量（可选）：QWEN4_LOG（默认 ~/tools/qwen4.log）
 set -u
 
-LOG="$HOME/tools/qwen4.log"
+LOG="${QWEN4_LOG:-$HOME/tools/qwen4.log}"
 WATCH=0
 for a in "$@"; do
   case "$a" in
