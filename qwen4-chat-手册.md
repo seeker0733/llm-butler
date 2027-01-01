@@ -515,13 +515,13 @@ cp ~/tools/qwen4-chat.py.bak-20270101-0220 ~/tools/qwen4-chat.py
 
 ### 15.1 仓库与模块
 
-代码在 `~/projects/qwen4-chat`（git 仓库，公开于 GitHub `seeker0733/llm-butler`，MIT 许可；旧名 `qwen4-chat` 自动跳转），`~/tools/` 下的 `qwen4-chat.py` 与 `qwen4-*.sh` 是指向仓库文件的符号链接。每次推送由 `.github/workflows/tests.yml` 在 macOS 上自动跑全量测试。模块划分见仓库 `README.md` 的“目录结构”：`config`（配置/state）、`ui`（样式/渲染/状态栏）、`store`（会话/历史）、`server`（服务探测/参数）、`client`（流式请求/消息组装）、`media`（图片）、`tools`（工具/确认框/写入安全）、`docs`（文档转文本与工具探测）、`table`（表格概览/筛选分组统计/最小 OOXML 写入）、`gateway`（轻量私有接入层：转发/令牌/通道控制/主机状态）、`lineedit`（行编辑器）、`commands`（斜杠命令）、`app`（主流程）。`app` 与 `commands` 互相引用，用函数内延迟导入避免循环依赖。
+代码在 `~/projects/qwen4-chat`（git 仓库，公开于 GitHub `seeker0733/llm-butler`，MIT 许可；旧名 `qwen4-chat` 自动跳转），`~/tools/` 下的 `qwen4-chat.py`、`qwen4-*.sh` 与 `butler-srv-*` 是指向仓库文件的符号链接。每次推送由 `.github/workflows/tests.yml` 在 macOS 上自动跑全量测试。模块划分见仓库 `README.md` 的“目录结构”：`config`（配置/state）、`ui`（样式/渲染/状态栏）、`store`（会话/历史）、`server`（服务探测/参数）、`client`（流式请求/消息组装）、`media`（图片）、`tools`（工具/确认框/写入安全）、`docs`（文档转文本与工具探测）、`table`（表格概览/筛选分组统计/最小 OOXML 写入）、`gateway`（轻量私有接入层：转发/令牌/通道控制/主机状态/分层日志）、`service`（产品化 `butler-srv-*` 编排）、`qr`（零依赖二维码 PNG）、`lineedit`（行编辑器）、`commands`（斜杠命令）、`app`（主流程）。`app` 与 `commands` 互相引用，用函数内延迟导入避免循环依赖。
 
 ### 15.2 运行回归测试
 
 ```sh
 cd ~/projects/qwen4-chat
-python3 -m unittest discover -s tests        # 289 项，约 80 秒
+python3 -m unittest discover -s tests        # 298 项，约 90 秒
 python3 -m unittest discover -s tests -p "test_tools.py"   # 只跑某个文件
 ```
 
@@ -534,6 +534,8 @@ python3 -m unittest discover -s tests -p "test_tools.py"   # 只跑某个文件
 | `test_tools.py` | 9 个工具的实现与错误、`run_tool_call` 参数校验/非 TTY 拒绝/中断、安装类命令与长命令检测、purpose 显示、长输出提醒、拒绝模板、`ask_user` 校验与非 TTY 分支 |
 | `test_docs.py` | 文档转文本：docx/xlsx/pptx 的 zip/XML 兜底（段落、表格、多表、幻灯片排序）、PDF 后端选择/分页/截断/加密、旧格式缺工具提示、`probe` 体检、`read_document` 工具、`read_file` 拒绝文档、`/docs`、`/file` 文档块、内置系统提示 |
 | `test_gateway.py` | 令牌存储（仅摘要）、L0/L1/L2 分层日志与过期、排队与踢人释放槽位、主机状态中文结论与指标、HTTP 鉴权/SSE 转发/上游鉴权/设备管理/踢人后排队请求继续执行 |
+| `test_qr.py` | 二维码定位/时序/格式结构、PNG 生成、版本 1–9 真实解码（有 OpenCV 时）、容量与中文 UTF-8 |
+| `test_service.py` | 自动配置与 0600 凭证、网络自动探测、沙箱变量剥离、真实接入层起停、中文状态与指标、本机免密管理页、扫码与新增设备令牌 |
 | `test_table.py` | CSV/TSV/XLSX 读取（共享字符串、内联字符串、多表、缺 `r` 属性、GBK/BOM、错误）、overview、筛选/分组/聚合/排序/截断、导出 `.xlsx` 与 `.csv`、拒绝覆盖、`docs.extract` 回读、`table` 工具按需确认与确认框预览 |
 | `test_write_safety.py` | 备份与保留份数、权限保留、原子写、语法检查与回滚、自改检测、diff 预览、确认框布局 |
 | `test_commands.py` | 各斜杠命令、`/compact` `/undo` `/retry`、CLI 解析 |
@@ -544,7 +546,25 @@ python3 -m unittest discover -s tests -p "test_tools.py"   # 只跑某个文件
 | `test_confirm.py` | 确认框真实按键：默认允许、数字键 2 总是允许、3 拒绝并回传原因、↑↓ 与 Esc、`y/a/n`、语法错误回滚、长命令下上下键重绘不漂移/不重复提示、purpose 显示、`ask_user` 选择题（推荐项高亮/数字键 4 直选/↑↓/Esc 取消） |
 | `test_screen.py` | DECSTBM 建立/恢复、长回答滚动无状态栏残留、慢流时状态栏显示与清除、光标在最后一行时夹回区域内（启动/缩放）、退出不跳回左上角 |
 
-### 15.3 配套脚本的参数化
+### 15.3 私有服务的用户命令（butler-srv-*）
+
+面向日常使用与交付，用户只需记住五条命令，不需要理解令牌、口令、`QWEN4_GATEWAY_*` 变量：
+
+```sh
+~/tools/butler-srv-start [--vision] [--local|--lan|--tailscale] [--port N]
+~/tools/butler-srv-status [--details]
+~/tools/butler-srv-connect [--new-device "备注"] [--open]
+~/tools/butler-srv-admin [--print]
+~/tools/butler-srv-stop
+```
+
+- `start` 默认同时启动模型与接入层；首次运行自动生成 `~/.qwen4-chats/gateway.json`（仅摘要）、`gateway-access.txt`（0600，含连接串与管理口令）、`connect.png`（App 扫码二维码）。网络默认优先 Tailscale 私有网络，探测不到则退回 `127.0.0.1`，绝不默认公网暴露；监听非本机地址时另开 `127.0.0.1` 回环监听，保证本机管理不受外部网络状态影响。
+- `status` 第一层只给中文结论（如「一切正常，可以随时使用」「视觉未启用，暂不能发图」「主机内存较紧张」）；`--details` 才展开模型、视觉、上下文、槽位、排队、速度、内存与缓存等技术指标。
+- `connect` 显示连接串与二维码路径；`--new-device` 通过管理接口为新手机/平板签发独立令牌，不影响已绑定设备。
+- `admin` 在本机默认浏览器打开 `http://127.0.0.1:<port>/admin`，由回环专用接口 `/admin/local-token` 自动填入管理口令；该接口对非本机请求返回 403，口令不出现在 URL 中。
+- `stop` 一起停止接入层与模型；单独起停模型仍可用 `qwen4-start.sh` / `qwen4-stop.sh` 作排障手段。
+
+### 15.4 配套脚本的参数化
 
 `scripts/` 下脚本的所有个人路径都可用环境变量覆盖，默认值保持原样（见 `README.md` 环境变量表）。例如换模型或换端口：
 
@@ -554,7 +574,7 @@ QWEN4_PORT=8081 ./scripts/qwen4-cc.sh
 QWEN4_LOG=~/tools/qwen4.log ./scripts/qwen4-stat.sh
 ```
 
-### 15.4 修改代码的注意点
+### 15.5 修改代码的注意点
 
 - 改完先跑一遍 `python3 -m unittest discover -s tests`。
 - 让模型改代码时，`write_file` 会显示 diff、自动备份并做语法检查；改到 `qwen4-chat.py` 或 `qwen4chat/` 包内文件会提示“重启后生效”，退出时再提醒一次。

@@ -201,9 +201,9 @@ class UnitTest(unittest.TestCase):
         self.assertIn("主机模型未就绪", " ".join(st2["summary"]))
 
     def test_gateway_rejects_non_loopback_without_tokens(self):
-        with self.assertRaisesRegex(gateway.GatewayError, "QWEN4_GATEWAY_TOKEN"):
+        with self.assertRaisesRegex(gateway.GatewayError, "独立的设备令牌"):
             gateway.Gateway("192.168.1.5", 8090, "http://127.0.0.1:8080", token=None)
-        with self.assertRaisesRegex(gateway.GatewayError, "QWEN4_GATEWAY_ADMIN"):
+        with self.assertRaisesRegex(gateway.GatewayError, "独立的管理口令"):
             gateway.Gateway("192.168.1.5", 8090, "http://127.0.0.1:8080", token="t", admin_token=None)
 
 

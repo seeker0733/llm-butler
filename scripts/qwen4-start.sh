@@ -1,5 +1,7 @@
 #!/bin/zsh
 # qwen4-start.sh — 启动本地 Qwen4-35B-A3B（llama-server）
+# 面向用户的入口是 ~/tools/butler-srv-start（默认同时启动模型与私有接入层，自动生成凭证与二维码）；
+# 本脚本仅负责模型进程，保留给排障与单独启停使用。
 # 用法（在 终端 / ghostty / kitty 里运行）：
 #   ~/tools/qwen4-start.sh              文本档（默认）：不加载视觉，省约 1GB 内存
 #   ~/tools/qwen4-start.sh --vision     视觉档：加载 mmproj，多占约 0.9–1GB（32GB 机器仅 64K 稳定）

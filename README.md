@@ -26,14 +26,19 @@
 
 | 工具 | 作用 |
 |---|---|
+| `scripts/butler-srv-start` | **用户主入口**：一条命令启动模型 + 私有接入层，自动生成凭证、连接串与手机扫码二维码 |
+| `scripts/butler-srv-stop` | **用户主入口**：一条命令同时停止接入层与模型 |
+| `scripts/butler-srv-status` | 中文状态结论第一层；`--details` 展开技术指标 |
+| `scripts/butler-srv-connect` | 显示扫码连接串与二维码；`--new-device` 为新增设备生成独立令牌 |
+| `scripts/butler-srv-admin` | 本机免手输口令直达管理页 |
 | `qwen4-chat.py` | 终端聊天 / 轻量 agent 客户端（本仓库主程序） |
-| `scripts/qwen4-start.sh` | 启动本地 llama-server。默认文本档 96K 上下文；`--vision` 加载视觉投影（64K，约多占 1GB 内存） |
-| `scripts/qwen4-stop.sh` | 停止 llama-server（先看 PID 文件，再按进程名兜底，20 次轮询确认退出） |
+| `scripts/qwen4-start.sh` | 仅启动本地 llama-server（排障/单独启停用）。默认文本档 96K 上下文；`--vision` 加载视觉投影 |
+| `scripts/qwen4-stop.sh` | 停止 llama-server（先看 PID 文件，再按进程名兜底；同时清理接入层） |
 | `scripts/qwen4-vstart.sh` | 等价于 `qwen4-start.sh --vision`（兼容旧入口） |
 | `scripts/qwen4-stat.sh` | 从服务日志统计最近请求的生成速度与 token 数；`-w` 每 2 秒刷新 |
 | `scripts/qwen4-mem.sh` | macOS 内存 / swap 速览（只读）；`-w` 每 2 秒刷新 |
 | `scripts/qwen4-cc.sh` | 用本地模型启动 Claude Code：自动对齐上下文窗口，避免撞限 |
-| `scripts/qwen4-gateway.py` | 轻量私有接入层：转发 + 令牌鉴权 + 通道控制 + 主机能力状态（默认不启动） |
+| `scripts/qwen4-gateway.py` | 接入层底层入口（由 `butler-srv-*` 内部调用，排障用） |
 
 所有脚本都支持环境变量覆盖默认路径与端口（见下文"环境变量"），不写死个人目录。
 
@@ -46,7 +51,7 @@
 | 视觉投影 | `mmproj-BF16.gguf`（仅视觉档加载） |
 | 客户端 | Python 3.10+，**仅标准库**，零第三方依赖 |
 | 文档读取 | 优先 PyMuPDF / pdfplumber / pypdf / pdftotext / python-docx / openpyxl / python-pptx；缺库时用内置 `zipfile` + XML 兜底；旧格式走 macOS `textutil` 或 `libreoffice` |
-| 测试 | 标准库 `unittest` + `pty` + `ThreadingHTTPServer` mock SSE + 迷你 VT 模拟器，289 项 |
+| 测试 | 标准库 `unittest` + `pty` + `ThreadingHTTPServer` mock SSE + 迷你 VT 模拟器，298 项 |
 | 平台 | macOS / Linux（Windows 未验证） |
 
 ## 快速开始
@@ -55,17 +60,22 @@
 git clone https://github.com/seeker0733/llm-butler.git
 cd llm-butler
 
-# 1. 启动服务（默认文本档 96K 上下文）
-./scripts/qwen4-start.sh
-# 或视觉档（加载 mmproj，64K 上下文）
-./scripts/qwen4-start.sh --vision
+# 1. 启动私有服务（模型 + 接入层，默认文本档）
+./scripts/butler-srv-start
+# 或视觉档（加载 mmproj，支持拍照/图片提问）
+./scripts/butler-srv-start --vision
 
-# 2. 启动聊天客户端
+# 2. 手机 App 扫码绑定（二维码已自动生成）
+./scripts/butler-srv-connect
+
+# 3. 本机启动聊天客户端
 ./qwen4-chat.py
 ./qwen4-chat.py --preset code --load last
 
-# 3. 用完停掉
-./scripts/qwen4-stop.sh
+# 4. 查看状态 / 管理页 / 停止服务
+./scripts/butler-srv-status
+./scripts/butler-srv-admin
+./scripts/butler-srv-stop
 ```
 
 默认约定路径（均可被环境变量覆盖）：
@@ -158,17 +168,25 @@ ln -sf "$(pwd)/qwen4-chat.py" ~/tools/qwen4-chat.py
 
 ## 私有接入层（移动端入口）
 
-`qwen4chat/gateway.py` 是给手机 App 用的极轻转发层：**只转发** OpenAI 兼容接口（`/v1/chat/completions` SSE、`/v1/models`、`/props`、`/health`），不执行工具、不跑模型、不落盘会话或正文；llama-server 仍只监听 `127.0.0.1`，本机 CLI 行为不变。
+最终用户只需要记住 `butler-srv-*` 五条命令，不需要填写令牌、口令或大写环境变量：
 
 ```sh
-QWEN4_GATEWAY=1 QWEN4_GATEWAY_HOST=127.0.0.1 QWEN4_GATEWAY_PORT=8090 \
-  QWEN4_GATEWAY_TOKEN=<设备令牌> QWEN4_GATEWAY_ADMIN=<管理口令> ~/tools/qwen4-start.sh
-~/tools/qwen4-gateway.py add "我的手机"        # 生成设备令牌（仅显示一次）
-~/tools/qwen4-gateway.py list                  # 查看设备令牌
-~/tools/qwen4-gateway.py status                # 中文主机状态结论 + 技术指标
+~/tools/butler-srv-start                    # 启动模型 + 接入层（默认含接入层）
+~/tools/butler-srv-start --vision           # 视觉档
+~/tools/butler-srv-start --local            # 仅本机（默认优先 Tailscale，不可用时自动退回本机）
+~/tools/butler-srv-status                   # 中文结论第一层
+~/tools/butler-srv-status --details         # 展开技术指标
+~/tools/butler-srv-connect                  # 连接串 + 二维码路径
+~/tools/butler-srv-connect --new-device "我的 iPad"  # 为新设备生成独立令牌
+~/tools/butler-srv-admin                    # 本机免密直达管理页
+~/tools/butler-srv-stop                     # 一起停止
 ```
 
-监听非本机地址时**必须**同时设置独立的 `QWEN4_GATEWAY_TOKEN` 与 `QWEN4_GATEWAY_ADMIN`；令牌只以 SHA-256 摘要保存。管理页 `/admin` 提供设备列表、启停/吊销、当前占用与「踢出让出通道」（关闭上游连接，让 llama-server 释放槽位）。`/v1/status` 返回中文结论层与可展开的技术指标层（视觉档、排队、速度、内存/swap、缓存占用）。日志默认只记元数据（L0），诊断模式限时开启（L1），正文排障模式永不默认开启（L2），可用 `clear-debug-logs` 一键清除。
+首次启动自动完成：探测网络（Tailscale → 本机，绝不默认公网暴露）、生成独立设备令牌与管理口令、写入 `~/.qwen4-chats/gateway.json`（仅 SHA-256 摘要）与 `gateway-access.txt`（0600）、生成 `connect.png` 二维码（零第三方依赖）。非本机监听时还会附加 `127.0.0.1` 回环监听，保证 Tailscale 断开时本机管理页与本机访问仍可用。
+
+`qwen4chat/gateway.py` 是给手机 App 用的极轻转发层：**只转发** OpenAI 兼容接口（`/v1/chat/completions` SSE、`/v1/models`、`/props`、`/health`），不执行工具、不跑模型、不落盘会话或正文；llama-server 仍只监听 `127.0.0.1`，本机 CLI 行为不变。管理页提供设备列表、启停/吊销、当前占用与「踢出让出通道」（关闭上游连接，让 llama-server 释放槽位）。`/v1/status` 返回中文结论层与可展开的技术指标层（视觉档、排队、速度、内存/swap、缓存占用）。日志默认只记元数据（L0），诊断模式限时开启（L1），正文排障模式永不默认开启（L2），可用 `clear-debug-logs` 一键清除。
+
+排障时仍可单独起停模型（`qwen4-start.sh` / `qwen4-stop.sh`）或手动调用 `qwen4-gateway.py`；`QWEN4_GATEWAY_*` 环境变量仅作为可选覆盖保留，不属于用户主流程。
 
 ## 斜杠命令
 
@@ -218,11 +236,13 @@ llm-butler/
 │   ├── docs.py             # 文档转文本、多级兜底、环境体检
 │   ├── table.py            # 表格概览/筛选分组统计、最小 OOXML 写入
 │   ├── gateway.py          # 轻量私有接入层：转发/令牌/通道控制/主机状态/分层日志
+│   ├── service.py          # 产品化 butler-srv-* 编排：自动配置/凭证/网络探测/扫码/状态
+│   ├── qr.py               # 零第三方依赖二维码生成（PNG，供 App 扫码绑定）
 │   ├── lineedit.py         # 行编辑器（菜单、补全、历史、多行、kitty 协议）
 │   ├── commands.py         # 斜杠命令、compact/undo/retry
 │   └── app.py              # 工具循环、CLI 解析、main
-├── scripts/                # 启动 / 停止 / 统计 / 内存 / Claude Code 桥接 / 私有接入层入口
-├── tests/                  # 289 项回归测试
+├── scripts/                # butler-srv-* 用户命令 + qwen4-* 兼容/排障脚本
+├── tests/                  # 298 项回归测试
 ├── .github/workflows/      # GitHub Actions：每次推送自动跑全量测试
 ├── qwen4-chat-手册.md      # 详细使用手册
 ├── LICENSE                 # MIT
@@ -254,11 +274,14 @@ llm-butler/
 | `QWEN4_LOG` / `QWEN4_PIDFILE` / `QWEN4_CMDFILE` | `~/tools/qwen4.*` | start / stat / stop |
 | `QWEN4_CACHE_DIR` | `~/tools/qwen4-cache` | start / mem |
 | `QWEN4_STOP_PATTERN` | `llama-server.*Qwen4-35B-A3B-abliterated` | stop |
+| `BUTLER_STATE_DIR` | `~/.qwen4-chats` | 产品化服务配置与凭证目录 |
+
+> `QWEN4_GATEWAY_*` 仅作为排障时的可选覆盖保留：`butler-srv-*` 会自动生成并保存监听地址、设备令牌与管理口令，用户主流程无需接触。
 
 ## 测试
 
 ```sh
-python3 -m unittest discover -s tests          # 289 项，约 80 秒
+python3 -m unittest discover -s tests          # 298 项，约 90 秒
 python3 -m unittest discover -s tests -p "test_tools.py"
 ```
 

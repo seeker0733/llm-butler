@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+"""显示手机 App 扫码绑定信息与二维码路径；--new-device 为新设备生成令牌。"""
+import os
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+from qwen4chat import service  # noqa: E402
+
+HELP = """用法：butler-srv-connect [选项]
+显示连接串与二维码文件（可直接在手机 App 中扫码绑定）。
+
+选项：
+  --new-device [备注]   为新设备生成独立令牌并更新二维码（例如 --new-device "我的 iPad"）
+  --open                同时打开二维码图片
+  -h, --help            显示帮助
+"""
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    new_device, open_qr = None, False
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a in ("-h", "--help"):
+            print(HELP, end="")
+            return 0
+        if a == "--open":
+            open_qr = True
+        elif a == "--new-device":
+            new_device = argv[i + 1] if i + 1 < len(argv) and not argv[i + 1].startswith("-") else "新设备"
+            if new_device != "新设备":
+                i += 1
+        else:
+            print(f"未知选项：{a}")
+            return 2
+        i += 1
+    try:
+        info = service.connect_info(new_device=new_device)
+    except service.ServiceError as e:
+        print(e)
+        return 1
+    if info.get("new_device"):
+        print(f"已为新设备「{info['label']}」生成连接串（旧设备不受影响）")
+    else:
+        print("用手机 App 扫描二维码绑定（所有数据只在本机与手机之间传输）")
+    print(f"  连接串：{info['connect']}")
+    print(f"  二维码：{info['qr']}")
+    if open_qr:
+        service.open_image(info["qr"])
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

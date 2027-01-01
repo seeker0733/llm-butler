@@ -17,6 +17,7 @@ import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -421,7 +422,7 @@ input,button{font:inherit;padding:6px 10px}button{cursor:pointer}
 pre{white-space:pre-wrap;word-break:break-all;background:#f6f6f6;padding:8px;border-radius:6px}
 .err{color:#c00}</style>
 <h2>llm-butler 接入层管理</h2>
-<div class="card"><label>管理口令 <input id="tok" type="password" placeholder="QWEN4_GATEWAY_ADMIN"></label>
+<div class="card"><label>管理口令 <input id="tok" type="password" placeholder="本机免密；远程设备请输入管理口令"></label>
 <button onclick="load()">刷新</button> <span id="msg" class="err"></span></div>
 <div class="card"><h3>主机状态</h3><div id="summary"></div>
 <details><summary>展开技术指标</summary><pre id="details"></pre></details></div>
@@ -434,7 +435,16 @@ let token=sessionStorage.getItem('gw_admin')||'';
 document.getElementById('tok').value=token;
 function api(path,opt={}){opt.headers=Object.assign({'Authorization':'Bearer '+token},opt.headers||{});
  return fetch(path,opt).then(r=>r.json().then(d=>{if(!r.ok)throw new Error(d.error||r.status);return d;}));}
-function load(){token=document.getElementById('tok').value.trim();sessionStorage.setItem('gw_admin',token);
+function load(){token=document.getElementById('tok').value.trim();
+ if(!token&&(location.hostname==='127.0.0.1'||location.hostname==='localhost')){
+  fetch('/admin/local-token').then(r=>r.ok?r.json():{}).then(d=>{
+   if(d.token){token=d.token;document.getElementById('tok').value=token;}
+   refresh();
+  }).catch(refresh);
+  return;
+ }
+ refresh();}
+function refresh(){sessionStorage.setItem('gw_admin',token);
  Promise.all([api('/admin/status'),api('/admin/users')]).then(([s,u])=>{
   document.getElementById('msg').textContent='';
   document.getElementById('summary').innerHTML=s.summary.map(x=>'<div>· '+esc(x)+'</div>').join('');
@@ -466,16 +476,22 @@ class Gateway:
     def __init__(self, host="127.0.0.1", port=DEFAULT_PORT, upstream=DEFAULT_UPSTREAM,
                  token=None, admin_token=None, state_path="~/.qwen4-chats/gateway-tokens.json",
                  log_path="~/.qwen4-chats/gateway.log", debug_path=None,
-                 max_concurrent=1, max_queue=4, queue_timeout=120.0, upstream_key="local"):
+                 max_concurrent=1, max_queue=4, queue_timeout=120.0, upstream_key="local",
+                 admin_token_hash=None, allow_local_admin=True):
         self.host = host
         self.port = int(port)
         self.upstream = upstream.rstrip("/")
         if not _is_loopback(host) and not token:
-            raise GatewayError("监听非本机地址时必须设置 QWEN4_GATEWAY_TOKEN（避免无鉴权暴露）")
-        if not _is_loopback(host) and not admin_token:
-            raise GatewayError("监听非本机地址时必须设置与设备令牌独立的 QWEN4_GATEWAY_ADMIN")
-        self.admin_token = admin_token or token or secrets.token_urlsafe(24)
-        self.admin_generated = not (admin_token or token)
+            raise GatewayError("监听非本机地址时必须设置独立的设备令牌（避免无鉴权暴露）")
+        if not _is_loopback(host) and not (admin_token or admin_token_hash):
+            raise GatewayError("监听非本机地址时必须设置与设备令牌独立的管理口令")
+        self.admin_token = admin_token or ""
+        self.admin_hash = _hash(admin_token) if admin_token else admin_token_hash
+        self.admin_generated = not (admin_token or admin_token_hash or token)
+        if self.admin_generated:
+            self.admin_token = secrets.token_urlsafe(24)
+            self.admin_hash = _hash(self.admin_token)
+        self.allow_local_admin = allow_local_admin
         self.store = TokenStore(state_path)
         self.bootstrap_id = self.store.ensure_bootstrap(token, "初始设备") if token else None
         self.logger = GatewayLogger(log_path, debug_path)
@@ -488,13 +504,26 @@ class Gateway:
         return host_status(self.upstream, self.manager, self.log_path, self.cache_dir)
 
     def connect_string(self, token=None):
-        cfg = f"llmbutler://connect?host={self.host}&port={self.port}&token={token or ''}"
-        return cfg
+        host = urllib.parse.quote(str(self.host), safe="")
+        tok = urllib.parse.quote(str(token or ""), safe="")
+        return f"llmbutler://connect?host={host}&port={self.port}&token={tok}"
 
     def serve(self):
-        httpd = ThreadingHTTPServer((self.host, self.port), lambda *a, **kw: Handler(*a, gateway=self, **kw))
+        def make_handler(*a, **kw):
+            return Handler(*a, gateway=self, **kw)
+        httpd = ThreadingHTTPServer((self.host, self.port), make_handler)
         httpd.daemon_threads = True
         httpd.allow_reuse_address = True
+        extra = None
+        if not _is_loopback(self.host) and self.host != "0.0.0.0":
+            # 非本机监听时附加回环监听：保证本机管理页与本机访问不受外网/虚拟网卡状态影响
+            try:
+                extra = ThreadingHTTPServer(("127.0.0.1", self.port), make_handler)
+                extra.daemon_threads = True
+                extra.allow_reuse_address = True
+                threading.Thread(target=extra.serve_forever, kwargs={"poll_interval": 0.3}, daemon=True).start()
+            except OSError as e:
+                self.logger.log("local_admin_bind_error", error=type(e).__name__)
         self.logger.log("gateway_start", host=self.host, port=self.port, upstream=self.upstream)
         try:
             httpd.serve_forever(poll_interval=0.3)
@@ -502,6 +531,9 @@ class Gateway:
             pass
         finally:
             httpd.server_close()
+            if extra is not None:
+                extra.shutdown()
+                extra.server_close()
             self.logger.log("gateway_stop")
 
 
@@ -537,7 +569,10 @@ class Handler(BaseHTTPRequestHandler):
         if not h.startswith("Bearer "):
             return None
         tok = h[7:].strip()
-        if secrets.compare_digest(tok, self.gw.admin_token):
+        if self.gw.admin_hash:
+            if secrets.compare_digest(_hash(tok), self.gw.admin_hash):
+                return "admin"
+        elif self.gw.admin_token and secrets.compare_digest(tok, self.gw.admin_token):
             return "admin"
         dev = self.gw.store.lookup(tok)
         return {"role": "device", **dev} if dev else None
@@ -581,6 +616,12 @@ class Handler(BaseHTTPRequestHandler):
         path = self.path.split("?", 1)[0]
         if path == "/admin":
             return self._send(200, _ADMIN_HTML, "text/html; charset=utf-8")
+        if path == "/admin/local-token":
+            peer = self.client_address[0] if self.client_address else ""
+            if (self.gw.allow_local_admin and self.gw.admin_token and
+                    peer in ("127.0.0.1", "::1", "localhost", "::ffff:127.0.0.1")):
+                return self._json(200, {"token": self.gw.admin_token})
+            return self._json(403, {"error": "仅本机可直接获取管理口令"})
         a = self._auth()
         if not a:
             return self._json(401, {"error": "令牌无效或已禁用"})
