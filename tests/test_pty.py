@@ -33,8 +33,8 @@ class PtyMenuTest(unittest.TestCase, PtyTestMixin):
         s.read(0.4)
         screen = w.text(s)
         cmds = re.findall(r"/([a-z]+)[ \t]{2,}", screen)
-        self.assertEqual(len(cmds), 20, screen)
-        for c in ("new", "save", "compact", "ctx", "tools", "exit", "retry", "undo"):
+        self.assertEqual(len(cmds), 21, screen)
+        for c in ("new", "save", "compact", "ctx", "docs", "tools", "exit", "retry", "undo"):
             self.assertIn(c, cmds)
         # 菜单打开时 ↑ 选中最后一项（exit），并高亮显示
         s.send("\x1b[A")
@@ -132,7 +132,7 @@ class PtyMenuTest(unittest.TestCase, PtyTestMixin):
         s.read(0.2)
         s.send("\t")
         s.read(0.3)
-        self.assertIn("…还有 5 项", w.text(s))
+        self.assertIn("…还有 6 项", w.text(s))
         s.send("\x1b")
         s.read(0.2)
         s.send("\x15")
@@ -206,7 +206,9 @@ class PtyMenuTest(unittest.TestCase, PtyTestMixin):
         # rows=14 → 菜单最多 rows-2=12 条；cols=64 时描述不换行
         self.assertEqual(len(cmds), 12, screen)
         self.assertIn("new", cmds)
-        self.assertIn("ctx", cmds)
+        self.assertIn("docs", cmds)
+        self.assertIn("compact", cmds)
+        self.assertNotIn("ctx", cmds)
         self.assertNotIn("args", cmds)
         self.assertNotIn("exit", cmds)
         s.send("\x15")

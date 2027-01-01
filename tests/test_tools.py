@@ -231,11 +231,53 @@ class RunToolCallTest(unittest.TestCase):
 
     def test_schemas(self):
         names = [s["function"]["name"] for s in tools.tool_schemas()]
-        self.assertEqual(set(names), {"read_file", "list_dir", "search_text", "fetch_url", "write_file", "run_command"})
-        self.assertEqual(len(tools.TOOLS), 6)
+        self.assertEqual(set(names), {"read_file", "read_document", "list_dir", "search_text",
+                                      "fetch_url", "write_file", "run_command"})
+        self.assertEqual(len(tools.TOOLS), 7)
         for spec in tools.TOOLS.values():
             self.assertIn("description", spec["schema"]["function"])
             self.assertIn("parameters", spec["schema"]["function"])
+
+    def test_install_command_detection(self):
+        yes = [
+            "pip install openpyxl",
+            "pip3 install python-pptx",
+            "/Users/seeker/miniforge3/bin/python3 -m pip install openpyxl",
+            "python3.13 -m pip install pymupdf",
+            "~/miniforge3/bin/pip install pdfplumber",
+            "sudo pip install pypdf",
+            "brew install poppler",
+            "brew install --cask libreoffice",
+            "npm install -g foo",
+            "conda install -y openpyxl",
+            "uv pip install python-pptx",
+            "ls && pip install openpyxl",
+        ]
+        no = [
+            "ls -la",
+            "echo pip install openpyxl",
+            "cat requirements.txt",
+            "python3 -m pip list",
+            "pip show openpyxl",
+            "brew list",
+            "rm -rf build",
+        ]
+        for c in yes:
+            self.assertTrue(tools._is_install_command(c), c)
+        for c in no:
+            self.assertFalse(tools._is_install_command(c), c)
+
+    def test_command_preview_warns_install(self):
+        title, content = tools._command_preview({"command": "pip install openpyxl", "timeout": 60})
+        self.assertEqual(title, "执行命令")
+        self.assertEqual(content[0], ("cmd", "pip install openpyxl"))
+        self.assertEqual(content[1][0], "warn")
+        self.assertIn("疑似安装软件包", content[1][1])
+        text = "\n".join(tools._box_lines(title, content))
+        self.assertIn("疑似安装软件包", text)
+        _, content2 = tools._command_preview({"command": "ls -la"})
+        self.assertNotIn("warn", [k for k, _ in content2])
+        self.assertNotIn("疑似安装软件包", "\n".join(tools._box_lines("执行命令", content2)))
 
 
 if __name__ == "__main__":

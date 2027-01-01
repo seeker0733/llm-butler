@@ -35,11 +35,23 @@ PRESETS = {
 }
 
 
-COMMANDS = ("new", "save", "load", "list", "system", "preset", "file", "img", "tools", "paste",
+COMMANDS = ("new", "save", "load", "list", "system", "preset", "file", "img", "docs", "tools", "paste",
             "compact", "ctx", "args", "think", "model", "export", "undo", "retry", "help", "exit")
 
 
 SUMMARY_PREFIX = "[此前对话摘要]\n"
+
+
+BASE_SYSTEM = (
+    "【文档读取规则】\n"
+    "- 读取 PDF、Word(.docx/.doc)、Excel(.xlsx/.xls)、PPT(.pptx/.ppt)、RTF/ODT 等二进制文档时，"
+    "必须调用 read_document 工具（它会把文档转成文本）；不要用 read_file 读二进制文档，也不要只凭文件名猜测内容。\n"
+    "- 如果 read_document 返回缺少依赖或安装提示：先用中文告诉用户缺什么、需要执行哪条安装命令，"
+    "征得用户同意后用 run_command 执行该安装命令（会弹出确认框），安装成功后再次调用 read_document 重试。\n"
+    "- 用户拒绝安装或安装失败时，说明当前只能做到哪一步（例如内置 zip/XML 兜底），不要编造文档内容。\n"
+    "- 兜底解析结果可能不完整（缺备注、合并单元格、文本框等）时如实说明局限；扫描件/图片型 PDF 提取不到文本时"
+    "说明原因并给出 OCR 建议。\n"
+)
 
 
 state = {
@@ -66,8 +78,9 @@ COMMAND_DESC = {
     "list": "列出已保存的会话",
     "system": "查看 / 设置系统提示（clear 清除）",
     "preset": "应用系统提示预设（code/review/translate/explain）",
-    "file": "把文件内容加入对话并提问",
+    "file": "把文件或文档加入对话并提问（PDF 等）",
     "img": "发送图片提问（无参数读取剪贴板）",
+    "docs": "检查文档读取工具与安装建议",
     "tools": "查看 / 开关工具调用",
     "paste": "多行粘贴输入（单独一行 .end 结束）",
     "compact": "把历史压缩成摘要",

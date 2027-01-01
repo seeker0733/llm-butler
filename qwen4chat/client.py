@@ -16,7 +16,8 @@ import unicodedata
 import urllib.error
 import urllib.request
 import zlib
-from .config import BASE, SUMMARY_PREFIX, state
+from . import docs
+from .config import BASE, BASE_SYSTEM, SUMMARY_PREFIX, state
 from .media import IMAGE_PART_TYPES, IMAGE_TOKEN_EST
 from .server import base_root
 from .tools import tool_schemas
@@ -61,10 +62,24 @@ def est_tokens(text):
     return int(sum(1.0 if ord(c) > 127 else 0.25 for c in (text or "")))
 
 
+def _system_parts():
+    """系统层内容：内置文档规则（工具开启时）+ 用户系统提示 + 历史摘要。"""
+    parts = []
+    if state.get("tools", True):
+        parts.append(BASE_SYSTEM)
+    if state["system"]:
+        parts.append(state["system"])
+    if state.get("summary"):
+        parts.append(SUMMARY_PREFIX + state["summary"])
+    return parts
+
+
 def history_tokens():
-    """估算当前已占用的上下文（含系统提示、摘要与每条消息的结构开销）。"""
+    """估算当前已占用的上下文（含内置规则、系统提示、摘要与每条消息的结构开销）。"""
     total = est_tokens(state["system"]) + est_tokens(state.get("summary") or "")
-    if state["system"] or state.get("summary"):
+    if state.get("tools", True):
+        total += est_tokens(BASE_SYSTEM)
+    if _system_parts():
         total += 8
     for m in state["history"]:
         total += est_tokens(m.get("content")) + 4
@@ -277,11 +292,7 @@ def print_stats(info):
 
 
 def build_messages():
-    sys_parts = []
-    if state["system"]:
-        sys_parts.append(state["system"])
-    if state.get("summary"):
-        sys_parts.append(SUMMARY_PREFIX + state["summary"])
+    sys_parts = _system_parts()
     msgs = [{"role": "system", "content": "\n\n".join(sys_parts)}] if sys_parts else []
     msgs.extend(state["history"])
     return msgs
@@ -297,10 +308,35 @@ def _truncate_to_tokens(text, budget):
     return text, False
 
 
+def _document_block(p, token_budget=None):
+    """把二进制文档（PDF/Word/Excel/PPT 等）转成文本块，供 /file 与 send(files=…) 使用。"""
+    # 先按字符上限提取（CJK 1 字≈1 token，ASCII 4 字符≈1 token，留 2 倍余量），再按 token 预算截断
+    char_cap = 200_000 if token_budget is None else max(2000, int(token_budget) * 2)
+    try:
+        text, info = docs.extract(p, max_chars=char_cap)
+    except docs.DocError as e:
+        return f"[文档读取失败: {p}]\n{e}"
+    truncated = bool(info.get("truncated"))
+    if token_budget is not None:
+        cut, cut_off = _truncate_to_tokens(text, max(200, int(token_budget)))
+        if cut_off:
+            text = cut
+            truncated = True
+    head = f"[文档: {p}｜{info['format']}｜{info['detail']}｜工具: {info['tool']}]"
+    note = ""
+    if truncated:
+        note += "\n…（已截断：为适配上下文仅保留前面部分，可用 read_document 分段读取）"
+    for h in info.get("hints") or []:
+        note += f"\n注：{h}"
+    return f"{head}\n```\n{text}\n```{note}"
+
+
 def read_file_block(path, token_budget=None):
     p = os.path.expanduser(path)
     if not os.path.isfile(p):
         return f"[文件不存在: {path}]"
+    if docs.is_document(p):
+        return _document_block(p, token_budget)
     try:
         with open(p, "rb") as f:
             raw = f.read(800_000)

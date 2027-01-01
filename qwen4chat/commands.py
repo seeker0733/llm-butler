@@ -16,14 +16,15 @@ import unicodedata
 import urllib.error
 import urllib.request
 import zlib
+from . import docs
 from .app import _dispatch, send, send_images
 from .client import content_images, content_text, est_tokens, history_tokens, stream
-from .config import PRESETS, state
+from .config import BASE_SYSTEM, PRESETS, state
 from .media import IMAGE_TOKEN_EST, _parse_img_args
 from .server import cmd_args, vision_enabled
 from .store import export_md, list_sessions, load_session, save_session
 from .tools import MAX_TOOL_ROUNDS, TOOLS, _brief
-from .ui import _c, dim, err_, note
+from .ui import _c, _disp_width, dim, err_, note
 
 
 def _build_transcript(items, cap):
@@ -141,6 +142,31 @@ def cmd_ctx():
         print("提示：接近上限，建议 /compact 压缩历史或 /new 开新会话。")
 
 
+def cmd_docs():
+    """打印文档读取环境体检：每种格式当前用什么工具、缺什么、安装命令。"""
+    items = docs.probe()
+    print(f"文档读取环境（解释器：{sys.executable}）")
+    for it in items:
+        if it["status"] == "ok":
+            mark = _c("1;32", "✅ 可用")
+            how = f"专用工具：{docs.TOOL_LABEL.get(it['best'], it['best'])}"
+        elif it["status"] == "fallback":
+            mark = _c("1;33", "⚠️ 兜底")
+            how = "内置兜底：" + "、".join(it["fallback"])
+        else:
+            mark = _c("1;31", "❌ 缺失")
+            how = "没有可用工具"
+        print(f"  {mark}  {it['label']}{' ' * max(1, 9 - _disp_width(it['label']))}{it['exts']:<22} {how}")
+        if it["status"] == "fallback" and it["install"]:
+            print(f"         可选增强：{'；'.join(it['install'])}")
+        elif it["status"] == "missing" and it["install"]:
+            print(f"         安装命令：{'；'.join(it['install'])}")
+        if it["note"]:
+            print(f"         说明：{it['note']}")
+    print("提示：缺库时模型调用 read_document 会收到安装命令，告知你并弹确认框后可用 run_command 安装并重试；"
+          "也可直接运行上面的命令安装，安装后无需重启（每次调用都会重新探测）。")
+
+
 def cmd_help():
     print("""用法：qwen4-chat.py [--load 名字] [--preset 名字] [--no-think] [--no-tools] [--system 文本] [--model 名字]
 
@@ -151,9 +177,10 @@ def cmd_help():
   /list              列出已保存的会话
   /system [文本]     查看 / 设置系统提示（/system clear 清除）
   /preset [名字]     应用系统提示预设：code / review / translate / explain
-  /file <路径> [问题] 把文件内容加入对话并提问（路径含空格用引号；按上下文自动截断）
+  /file <路径> [问题] 把文件内容加入对话并提问（路径含空格用引号；文本与 PDF/Word/Excel/PPT 均可）
   /img [路径…] [问题] 发送图片提问（需视觉档）；不带参数或 --clip 读取剪贴板图片
-  /tools [on|off]    查看 / 开关工具调用（read_file、list_dir、search_text、fetch_url、write_file、run_command）
+  /docs              检查文档读取工具（PDF/Word/Excel/PPT）并给出安装建议
+  /tools [on|off]    查看 / 开关工具调用（read_file、read_document、list_dir、search_text、fetch_url、write_file、run_command）
   /paste             多行粘贴输入，单独一行 .end 结束并发送
   /compact           把当前历史压缩成摘要（摘要进 system 层，省上下文）
   /undo              撤销最近一轮（用户提问 + 助手回复）
@@ -171,11 +198,14 @@ def cmd_help():
 多行输入：Enter 提交；Shift+Enter / Alt(Option)+Enter / Ctrl+J 换行。行编辑器启动时自动启用
       kitty 键盘协议（flag 1），Ghostty/kitty/WezTerm/iTerm2/Warp 等会把 Shift+Enter 报为独立序列；
       不支持该协议的终端（如 Terminal.app）可用 Ctrl+J、Option+Enter 或行尾 \\ + Enter 续行。
-工具：模型可自动调用 read_file / list_dir / search_text / fetch_url（免确认）与
+工具：模型可自动调用 read_file / read_document / list_dir / search_text / fetch_url（免确认）与
       write_file / run_command（执行前弹出确认框：1 允许本次 / 2 本会话总是允许 / 3 拒绝并说明原因；
       ↑↓ 或数字键选择、Enter 确认、Esc 取消，也可按 y/a/n 直选）。write_file 写入前显示着色
       unified diff，原文件自动备份到 ~/.qwen4-chats/backups/（每目标保留 20 份），写入后做
-      语法检查（.py/.sh/.bash/.zsh/.json/.toml），失败自动回滚；/tools off 可关闭。
+      语法检查（.py/.sh/.bash/.zsh/.json/.toml），失败自动回滚；run_command 命中安装类命令
+      （pip/brew/npm/conda 等 install）时确认框会加黄色警告；/tools off 可关闭。
+文档：read_document 把 PDF/Word/Excel/PPT 等转成文本：优先专用库，缺库用内置 zip/XML 兜底，
+      再缺就返回带安装命令的错误（模型告知你，经同意后用 run_command 安装并重试）；/docs 体检。
 环境变量：QWEN4_URL / QWEN4_MODEL / QWEN4_CHAT_DIR / QWEN4_INPUT_HIST=1（加密保存输入历史）。""")
 
 
@@ -199,6 +229,7 @@ def handle_command(line):
     elif cmd == "system":
         if not arg:
             print("系统提示：" + (state["system"] or "(空)"))
+            print(dim("（工具开启时还会自动附加内置的文档读取规则，见 /help 文档一节）"))
         elif arg == "clear":
             state["system"] = ""
             note("已清除系统提示")
@@ -261,6 +292,8 @@ def handle_command(line):
             print(err)
         else:
             send_images(paths, q, clipboard=clip)
+    elif cmd == "docs":
+        cmd_docs()
     elif cmd == "tools":
         if arg in ("on", "off"):
             state["tools"] = arg == "on"

@@ -1,4 +1,4 @@
-"""工具调用：6 个工具的实现、schema、CC 风格确认框与写入安全（diff/备份/语法检查/回滚）。"""
+"""工具调用：7 个工具的实现、schema、CC 风格确认框与写入安全（diff/备份/语法检查/回滚）。"""
 import base64
 import difflib
 import hashlib
@@ -25,6 +25,7 @@ try:
 except ImportError:  # Python < 3.11
     tomllib = None
 
+from . import docs
 from .config import CHAT_DIR, state
 from .ui import _c, _char_width, _disp_width, note
 
@@ -80,6 +81,9 @@ def _tool_read_file(path, start_line=1, end_line=None, max_chars=20000):
     except Exception as e:
         return f"[错误] 读取失败：{e}"
     if b"\x00" in raw[:8192]:
+        if docs.is_document(p):
+            return (f"[错误] {os.path.splitext(p)[1].lower()} 是二进制文档，read_file 只读文本；"
+                    f"请改用 read_document 工具读取：{p}")
         return f"[错误] 二进制文件，拒绝读取：{p}（{size} 字节）"
     lines = raw.decode("utf-8", "replace").splitlines()
     total = len(lines)
@@ -96,6 +100,33 @@ def _tool_read_file(path, start_line=1, end_line=None, max_chars=20000):
         body = body[:max_chars]
         note = f"\n…（输出已截断到 {max_chars} 字符；可用 start_line/end_line 分段读取）"
     return f"[文件 {p}｜第 {s}-{e} 行 / 共 {total} 行｜{size} 字节]\n{body}{note}"
+
+
+def _tool_read_document(path, max_chars=12000, pages=None, sheets=None, slides=None):
+    """读取 PDF / Word / Excel / PPT 等文档并转成文本（只读、免确认）。"""
+    p = os.path.expanduser(str(path or ""))
+    if not p:
+        return "[错误] path 不能为空"
+    if os.path.isdir(p):
+        return f"[错误] 这是目录不是文件：{p}（可用 list_dir）"
+    if not os.path.exists(p):
+        return f"[错误] 文件不存在：{path}"
+    if not docs.is_document(p):
+        # 不是文档：按普通文本读（与 read_file 一致）
+        return _tool_read_file(path, 1, None, max_chars)
+    max_chars = _as_int(max_chars, 12000, 500, MAX_TOOL_OUTPUT * 2 - 500)
+    try:
+        text, info = docs.extract(p, max_chars=max_chars, pages=pages, sheets=sheets, slides=slides)
+    except docs.DocError as e:
+        return f"[无法读取文档] {p}\n{e}"
+    size = os.path.getsize(p)
+    head = f"[文档 {p}｜{info['format']}｜{info['detail']}｜工具 {info['tool']}｜{size:,} 字节]"
+    notes = []
+    if info.get("truncated"):
+        notes.append(f"（内容已截断到 {max_chars} 字符；可用 pages/sheets/slides 指定范围或分段读取）")
+    notes.extend(info.get("hints") or [])
+    body = text if text.strip() else "（没有提取到文本内容）"
+    return head + ("\n" + "\n".join(notes) if notes else "") + "\n" + body
 
 
 def _tool_list_dir(path=".", show_hidden=False):
@@ -431,12 +462,30 @@ TOOLS = {
         "label": "读取文本文件（返回带行号内容，可指定起止行）",
         "schema": {"type": "function", "function": {
             "name": "read_file",
-            "description": "读取本地文本文件内容，返回带行号的文本；二进制文件会被拒绝。适合查看代码、配置、日志。",
+            "description": "读取本地文本文件内容，返回带行号的文本；二进制文件会被拒绝（PDF/Word/Excel/PPT 等文档请用 read_document）。适合查看代码、配置、日志。",
             "parameters": {"type": "object", "properties": {
                 "path": {"type": "string", "description": "文件路径（支持 ~ 开头）"},
                 "start_line": {"type": "integer", "description": "起始行号，从 1 开始（可选）"},
                 "end_line": {"type": "integer", "description": "结束行号，含该行（可选）"},
                 "max_chars": {"type": "integer", "description": "最多返回字符数，默认 20000，上限 40000"},
+            }, "required": ["path"]}}},
+    },
+    "read_document": {
+        "confirm": False, "run": _tool_read_document,
+        "label": "读取 PDF/Word/Excel/PPT 文档并转成文本（自动选工具，缺库时给安装命令）",
+        "schema": {"type": "function", "function": {
+            "name": "read_document",
+            "description": ("把 PDF / Word(.docx/.doc) / Excel(.xlsx/.xls) / PPT(.pptx/.ppt) / RTF / ODT 等"
+                            "二进制文档转成文本后返回。自动选择可用的转换工具（PyMuPDF、python-docx、"
+                            "openpyxl、python-pptx、textutil、libreoffice 等），缺库时用内置 zip/XML 解析兜底；"
+                            "完全没有可用工具时返回带安装命令的错误提示（把命令告诉用户，经同意后用 run_command 安装再重试）。"
+                            "普通文本文件也可读，但优先用 read_file。"),
+            "parameters": {"type": "object", "properties": {
+                "path": {"type": "string", "description": "文档路径（支持 ~ 开头）"},
+                "max_chars": {"type": "integer", "description": "最多返回字符数，默认 12000，上限 15500"},
+                "pages": {"type": "string", "description": "PDF 页码范围，如 '1-3,5'（可选，默认全部）"},
+                "sheets": {"type": "string", "description": "Excel 工作表名或 1 起序号，如 'Sheet1' 或 '1,3'（可选，默认全部）"},
+                "slides": {"type": "string", "description": "PPT 幻灯片页码，如 '1-5'（可选，默认全部）"},
             }, "required": ["path"]}}},
     },
     "list_dir": {
@@ -743,6 +792,34 @@ def _write_preview(args):
     return "写入文件", lines
 
 
+_INSTALL_RE = re.compile(
+    r"(?:^|[;&|]\s*)(?:sudo\s+)?(?:"
+    r"(?:[\w./~-]*python[\d.]*\s+-m\s+)?(?:[\w./~-]*/)?pip[\d.]*\s+install"
+    r"|uv\s+(?:pip\s+)?(?:install|add)"
+    r"|conda\s+install|mamba\s+install"
+    r"|brew\s+(?:install|upgrade)"
+    r"|npm\s+(?:install|i|add)|yarn\s+add|pnpm\s+(?:add|install)"
+    r"|apt(?:-get)?\s+install|dnf\s+install|yum\s+install|apk\s+add"
+    r"|gem\s+install|cargo\s+install|go\s+install"
+    r")\b", re.I)
+
+
+def _is_install_command(cmd):
+    """命令是否疑似软件包安装（pip/brew/npm/conda/apt 等），用于确认框加黄色警告。"""
+    return bool(_INSTALL_RE.search(str(cmd or "")))
+
+
+def _command_preview(args):
+    """生成 run_command 确认框的标题与内容行。"""
+    t = _as_int(args.get("timeout"), 30, 1, 120)
+    cmd = str(args.get("command", ""))
+    content = [("cmd", cmd)]
+    if _is_install_command(cmd):
+        content.append(("warn", "⚠ 疑似安装软件包：会修改本机 Python 环境或系统软件，请确认命令与来源可信"))
+    content.append(("meta", f"超时 {t}s · 工作目录 {os.getcwd()}"))
+    return "执行命令", content
+
+
 def _confirm_tool(name, args):
     """写文件 / 执行命令前的 CC 风格确认。返回 (decision, reason)：
     decision 为 "yes"（允许本次）/ "always"（本会话总是允许）/ "no"（拒绝）。
@@ -753,10 +830,7 @@ def _confirm_tool(name, args):
         print("\033[2m    (非交互环境，写操作/命令执行默认拒绝)\033[0m")
         return "no", ""
     if name == "run_command":
-        title = "执行命令"
-        t = _as_int(args.get("timeout"), 30, 1, 120)
-        content = [("cmd", str(args.get("command", ""))),
-                   ("meta", f"超时 {t}s · 工作目录 {os.getcwd()}")]
+        title, content = _command_preview(args)
         always = "本会话总是允许 run_command（不再逐条确认）"
     elif name == "write_file":
         title, content = _write_preview(args)

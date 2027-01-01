@@ -79,8 +79,9 @@
 | `/list` | 列出已保存会话（条数、更新时间） |
 | `/system [文本]` | 查看 / 设置系统提示；`/system clear` 清除 |
 | `/preset [名字]` | 应用系统提示预设：`code` / `review` / `translate` / `explain` |
-| `/file <路径> [问题]` | 把文本文件内容加入对话并提问；路径含空格用引号；按上下文预算截断；二进制文件自动跳过 |
+| `/file <路径> [问题]` | 把文件内容加入对话并提问；文本与 PDF/Word/Excel/PPT 等文档均可；路径含空格用引号；按上下文预算截断 |
 | `/img [路径…] [问题]` | 发送图片提问；不带参数或 `--clip` 读取剪贴板图片 |
+| `/docs` | 检查文档读取工具（PDF/Word/Excel/PPT）并给出安装建议 |
 | `/tools [on\|off]` | 查看工具清单与状态 / 开关工具调用 |
 | `/paste` | 多行粘贴输入，单独一行 `.end` 结束并发送 |
 | `/compact` | 把当前历史压缩成摘要（摘要存入 system 层） |
@@ -96,7 +97,7 @@
 
 交互增强（TTY 终端下由脚本自绘行编辑器提供，不依赖 readline/libedit）：
 
-- **按 `/` 即时弹出命令菜单**：在输入行下方列出全部 20 条命令及中文说明；继续输入按前缀实时过滤（如 `/co` 只剩 `/compact`）；无匹配显示「（没有匹配的命令）」；输入空格或删除 `/` 后菜单自动收起
+- **按 `/` 即时弹出命令菜单**：在输入行下方列出全部 21 条命令及中文说明；继续输入按前缀实时过滤（如 `/co` 只剩 `/compact`）；无匹配显示「（没有匹配的命令）」；输入空格或删除 `/` 后菜单自动收起
 - **菜单上下键选择**：菜单打开时 `↑`/`↓` 在候选间移动高亮（首尾环绕），`Enter` 执行选中命令；需要参数的命令（`/system`、`/preset`、`/file`、`/img`、`/save`、`/load`、`/export`、`/model`、`/tools`）会填入命令名并留出空格，补完参数再回车；继续输入、退格、`Esc` 会取消选中，回到“按输入内容直接提交”；菜单未打开时 `↑`/`↓` 仍是翻输入历史
 - Tab 补全：命令名、`/preset` 预设名、`/load` 会话名、`/file` 与 `/img` 的文件路径；候选多于一个时列出候选（最多 15 条）
 - 上下键浏览输入历史；左右键、Home/End、退格、Delete、Ctrl+A/E/U/K/W 编辑
@@ -165,7 +166,8 @@
 
 | 工具 | 作用 | 确认 | 参数 |
 |---|---|---|---|
-| `read_file` | 读取文本文件，返回带行号内容；拒绝二进制文件 | 免确认 | `path`（必填）、`start_line`、`end_line`、`max_chars`（默认 20000，上限 40000） |
+| `read_file` | 读取文本文件，返回带行号内容；拒绝二进制文件（文档会提示改用 `read_document`） | 免确认 | `path`（必填）、`start_line`、`end_line`、`max_chars`（默认 20000，上限 40000） |
+| `read_document` | 读取 PDF/Word/Excel/PPT/RTF/ODT 并转成文本；自动选工具，缺库时给安装命令 | 免确认 | `path`（必填）、`max_chars`（默认 12000，上限 15500）、`pages`（PDF）、`sheets`（Excel 表名或序号）、`slides`（PPT 页码） |
 | `list_dir` | 列出目录内容（目录以 `/` 结尾） | 免确认 | `path`（默认 `.`）、`show_hidden`（默认 false） |
 | `search_text` | 在目录或单文件中逐行搜索文本，返回 `文件:行号: 内容` | 免确认 | `query`（必填）、`path`、`max_results`（默认 50，上限 200）、`regex`、`case_sensitive` |
 | `fetch_url` | HTTP GET 抓取 http/https 链接的文本内容 | 免确认 | `url`（必填）、`max_chars`（默认 20000，上限 40000） |
@@ -178,6 +180,28 @@
 - 单条工具结果最多回传 8000 字符（超出截断）；`read_file` 单次最多读取 2MB；`fetch_url` 15 秒超时、最多读取 2MB、仅允许 http/https，非文本响应会报错。
 - `search_text` 跳过 `.git`、`node_modules`、`__pycache__`、`.venv`、`venv`、隐藏目录等，单文件超过 2MB 跳过，最多扫描 20000 个文件。
 - 工具参数必须是合法 JSON 对象；解析失败或未知工具会把错误文本回传给模型，让模型自行修正。
+
+### 6.2.1 文档读取（read_document）与缺工具安装
+
+模型本身只能读文本，二进制文档由本脚本里的转换工具“翻译”成文本再交给模型：
+
+| 格式 | 优先工具 | 缺库时的兜底 | 完全缺失时的安装命令 |
+|---|---|---|---|
+| PDF `.pdf` | PyMuPDF (`fitz`) → pdfplumber → pypdf → `pdftotext` | 无（需要至少一个后端） | `pip install pymupdf` / `brew install poppler` |
+| Word `.docx` | `python-docx` | 内置 `zipfile` + XML 解析（段落、表格；批注/文本框可能缺失）→ macOS `textutil` | `pip install python-docx` |
+| Excel `.xlsx` | `openpyxl` | 内置 `zipfile` + XML 解析（共享字符串、内联字符串、布尔；合并单元格/公式值等可能不完整） | `pip install openpyxl` |
+| PPT `.pptx` | `python-pptx` | 内置 `zipfile` + XML 解析（按幻灯片文本段落；备注页/表格结构可能缺失） | `pip install python-pptx` |
+| 旧格式 `.doc/.rtf/.odt` | macOS `textutil` → `libreoffice` | — | `brew install --cask libreoffice` |
+| 旧格式 `.xls/.ods` | `libreoffice`（仅第一个工作表） | — | `brew install --cask libreoffice` |
+| 旧格式 `.ppt/.odp` | `libreoffice` 转 PDF 再提取文本 | — | `brew install --cask libreoffice` |
+
+- 每次调用都重新探测环境（不缓存）：会话中途装上库，下一次 `read_document` 立刻用上新库，无需重启。
+- 工具结果头部标明格式、范围、实际使用的工具与文件大小；兜底解析会附提示“未安装 X，已用内置 zip/XML 解析兜底…安装后更完整：<命令>”。
+- 输出超过 `max_chars` 会截断并提示可用 `pages` / `sheets` / `slides` 分段读取；扫描件/图片型 PDF 提取不到文本时会提示可能原因与 OCR 建议（如 `brew install tesseract-lang ocrmypdf`）。
+- 内置系统提示（工具开启时自动附加在用户系统提示之前，`/system` 里不会显示）规定了流程：读文档先调 `read_document`；返回缺依赖时把安装命令告诉用户，经同意后用 `run_command` 安装（确认框）并重试；兜底结果不完整或扫描件读不出时如实说明，不编造内容。
+- `run_command` 命中安装类命令（`pip`/`pip3`/`python -m pip install`、`brew install/upgrade`、`npm install`、`conda install`、`apt install`、`uv pip install` 等）时，确认框会多出一行黄色警告“⚠ 疑似安装软件包：会修改本机 Python 环境或系统软件，请确认命令与来源可信”。
+- `/docs` 随时体检：按格式族列出 ✅ 可用（专用工具）/ ⚠️ 兜底（内置解析 + 可选增强命令）/ ❌ 缺失（安装命令），并显示当前解释器路径（pip 命令针对该解释器生成）。
+- `/file <文档> [问题]` 也走同一套转换：结果以 `[文档: 路径｜格式｜范围｜工具: xxx]` 块加入对话，按上下文预算截断；失败时给出 `[文档读取失败: …]` 与安装提示。
 
 ### 6.3 确认交互（CC 风格）
 
@@ -201,7 +225,7 @@
 ```
 
 - 操作键：`↑↓` 移动高亮（默认在第 1 项）、数字键 `1/2/3` 直选、`Enter` 确认、`Esc` 取消（视为拒绝）；也兼容旧习惯的 `y`=允许本次、`a`=本会话总是允许、`n`=拒绝
-- `run_command` 的框内显示 `$ 命令`、超时时间与工作目录
+- `run_command` 的框内显示 `$ 命令`、超时时间与工作目录；疑似安装软件包的命令会在命令行下方加一行黄色警告“⚠ 疑似安装软件包：…”
 - `write_file` 的框内显示着色 unified diff：`+` 绿色、`-` 红色、`@@` 青色、上下文暗色；超过 80 行时只显示前 80 行并注明“还有 N 行未显示”；新建文件时 `--- /dev/null`、全部为 `+` 行；原文件是二进制或超过 400KB 时不显示 diff；内容无变化会注明“（内容无变化）”
 - 选 `3`（拒绝）后会提示输入拒绝原因（可留空，直接回车跳过）；模型会收到「用户拒绝执行该工具调用」以及「用户说明：<原因>」，可据此换方案
 - 选 `2`：本会话内该工具不再询问（只保存在内存，不写入会话文件）；`write_file` 自动允许后**仍会**备份并做语法检查与回滚
@@ -355,7 +379,7 @@
 
 | 路径 | 说明 |
 |---|---|
-| `~/projects/qwen4-chat/` | 代码仓库（git，MIT）：`qwen4-chat.py` 入口、`qwen4chat/` 包（10 个模块）、`scripts/`、`tests/`、README、本手册 |
+| `~/projects/qwen4-chat/` | 代码仓库（git，MIT）：`qwen4-chat.py` 入口、`qwen4chat/` 包（11 个模块）、`scripts/`、`tests/`、README、本手册 |
 | `~/tools/qwen4-chat.py`、`~/tools/qwen4-*.sh` | 指向仓库文件的符号链接（旧命令照常可用） |
 | `~/tools/qwen4-chat.py.bak-*` | 拆分前的单文件备份（保留不动） |
 | `~/tools/qwen4.pid` / `qwen4.cmd` | 服务 PID 与启动参数记录 |
@@ -413,6 +437,9 @@ cp ~/tools/qwen4-chat.py.bak-20270101-0220 ~/tools/qwen4-chat.py
 **Q12：聊了一阵子后“刷不动”，回答只在最后一行刷新、答完又清掉？**
 不是缓冲区限制，而是光标落在了滚动区之外的最后一行（状态栏行）。滚动区是 `1..rows-1`，终端只在滚动区内换行滚动；光标在最后一行时 `\n` 不会滚动，正文每行都叠在同一行覆盖，结束时 `clear_status()` 又把它擦掉，于是什么也看不清。触发条件有两个：启动时 shell 提示符停在最后一行；或中途缩放终端窗口（终端缩放会把滚动区重置为整屏并把光标重排到屏幕底部）。旧实现用 DECSC/DECSTBM/DECRC 保存和恢复光标，恢复的位置可能正好在最后一行。现已在建立滚动区后加 `CSI 1 A` + `CSI 1 B` 把区域外的光标夹回区域底行（区域内等价于不动），并在行编辑器重绘、每次请求开始、状态栏刷新时检测尺寸变化重建滚动区；退出时 `CSI r` 之后也会恢复光标，不再跳回左上角。若旧版本仍出现，缩放一下窗口或重开即可恢复。
 
+**Q13：模型说读不了 PDF / Excel / PPT，或提示缺工具？**
+先输入 `/docs` 看当前解释器下各格式的体检结果：✅ 可用 / ⚠️ 仅兜底 / ❌ 缺失，以及对应的安装命令。缺库时模型调用 `read_document` 会收到带安装命令的错误，它会告诉你需要装什么，并请求用 `run_command` 执行安装——确认框里核对命令（安装类命令会有黄色警告）后选“允许本次”，装完它会自动重试 `read_document`。也可以自己按 `/docs` 给出的命令安装，安装后无需重启（每次调用重新探测）。`.xlsx` / `.pptx` 没有专用库时仍可用内置 zip/XML 兜底读取，只是备注页、合并单元格、公式计算值等细节可能缺失。扫描件/图片型 PDF 没有文本层，需要先 OCR（如 `brew install tesseract-lang ocrmypdf`）或换可复制文字的版本。
+
 ---
 
 ## 14. 快速示例
@@ -443,13 +470,13 @@ cp ~/tools/qwen4-chat.py.bak-20270101-0220 ~/tools/qwen4-chat.py
 
 ### 15.1 仓库与模块
 
-代码在 `~/projects/qwen4-chat`（git 仓库，公开于 GitHub，MIT 许可），`~/tools/` 下的 `qwen4-chat.py` 与 `qwen4-*.sh` 是指向仓库文件的符号链接。模块划分见仓库 `README.md` 的“目录结构”：`config`（配置/state）、`ui`（样式/渲染/状态栏）、`store`（会话/历史）、`server`（服务探测/参数）、`client`（流式请求/消息组装）、`media`（图片）、`tools`（工具/确认框/写入安全）、`lineedit`（行编辑器）、`commands`（斜杠命令）、`app`（主流程）。`app` 与 `commands` 互相引用，用函数内延迟导入避免循环依赖。
+代码在 `~/projects/qwen4-chat`（git 仓库，公开于 GitHub，MIT 许可），`~/tools/` 下的 `qwen4-chat.py` 与 `qwen4-*.sh` 是指向仓库文件的符号链接。模块划分见仓库 `README.md` 的“目录结构”：`config`（配置/state）、`ui`（样式/渲染/状态栏）、`store`（会话/历史）、`server`（服务探测/参数）、`client`（流式请求/消息组装）、`media`（图片）、`tools`（工具/确认框/写入安全）、`docs`（文档转文本与工具探测）、`lineedit`（行编辑器）、`commands`（斜杠命令）、`app`（主流程）。`app` 与 `commands` 互相引用，用函数内延迟导入避免循环依赖。
 
 ### 15.2 运行回归测试
 
 ```sh
 cd ~/projects/qwen4-chat
-python3 -m unittest discover -s tests        # 178 项，约 70 秒
+python3 -m unittest discover -s tests        # 233 项，约 75 秒
 python3 -m unittest discover -s tests -p "test_tools.py"   # 只跑某个文件
 ```
 
@@ -459,12 +486,13 @@ python3 -m unittest discover -s tests -p "test_tools.py"   # 只跑某个文件
 |---|---|
 | `test_store.py` | Q4C1 往返、会话保存/加载/旧格式迁移、输入历史 JSON 持久化、导出 |
 | `test_ui.py` | 去色、显示宽度、Markdown 渲染跨分片、非 TTY 不启用滚动区 |
-| `test_tools.py` | 6 个工具的实现与错误、`run_tool_call` 参数校验/非 TTY 拒绝/中断 |
+| `test_tools.py` | 7 个工具的实现与错误、`run_tool_call` 参数校验/非 TTY 拒绝/中断、安装类命令检测与确认框黄色警告 |
+| `test_docs.py` | 文档转文本：docx/xlsx/pptx 的 zip/XML 兜底（段落、表格、多表、幻灯片排序）、PDF 后端选择/分页/截断/加密、旧格式缺工具提示、`probe` 体检、`read_document` 工具、`read_file` 拒绝文档、`/docs`、`/file` 文档块、内置系统提示 |
 | `test_write_safety.py` | 备份与保留份数、权限保留、原子写、语法检查与回滚、自改检测、diff 预览、确认框布局 |
 | `test_commands.py` | 各斜杠命令、`/compact` `/undo` `/retry`、CLI 解析 |
 | `test_chat.py` | 流式/思考分隔/错误负载/HTTP 错误/连接失败、工具循环与 8 轮上限、`/retry` 回滚、图片发送 |
 | `test_media.py` | `/img` 参数解析、图片编码与大小限制、剪贴板读取 |
-| `test_pty.py` | 命令菜单（20 条/前缀过滤/无匹配/↑↓ 选择/Esc）、Tab 补全、光标编辑、宽字符、窄终端、历史跨会话 |
+| `test_pty.py` | 命令菜单（21 条/前缀过滤/无匹配/↑↓ 选择/Esc）、Tab 补全、光标编辑、宽字符、窄终端、历史跨会话 |
 | `test_multiline.py` | Shift/Alt/Ctrl+Enter（CSI u）、`ESC CR`、`Ctrl+J`、modifyOtherKeys、`\` 续行、跨行退格、括号粘贴、多行历史、管道模式 |
 | `test_confirm.py` | 确认框真实按键：默认允许、数字键 2 总是允许、3 拒绝并回传原因、↑↓ 与 Esc、`y/a/n`、语法错误回滚、长命令下上下键重绘不漂移/不重复提示 |
 | `test_screen.py` | DECSTBM 建立/恢复、长回答滚动无状态栏残留、慢流时状态栏显示与清除、光标在最后一行时夹回区域内（启动/缩放）、退出不跳回左上角 |

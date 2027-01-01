@@ -61,7 +61,7 @@ class StreamTest(ChatBase):
         srv, c, r, info, out = self._stream([{"chunks": [("content", "ok")]}], thinking=False, tools=True)
         body = srv.requests[0]
         self.assertEqual(body["chat_template_kwargs"], {"enable_thinking": False})
-        self.assertEqual(len(body["tools"]), 6)
+        self.assertEqual(len(body["tools"]), 7)
 
     def test_reasoning_separated_from_content(self):
         srv, c, r, info, out = self._stream([{"chunks": [("reasoning", "先想"), ("reasoning", "一下"),
@@ -142,8 +142,9 @@ class DispatchTest(ChatBase):
         srv.script = [{"chunks": [("content", "第二轮")]}]
         self._dispatch("再问")
         msgs = srv.requests[1]["messages"]
-        self.assertEqual([m["role"] for m in msgs], ["user", "assistant", "user"])
-        self.assertEqual(msgs[2]["content"], "再问")
+        self.assertEqual([m["role"] for m in msgs], ["system", "user", "assistant", "user"])
+        self.assertIn("read_document", msgs[0]["content"])
+        self.assertEqual(msgs[3]["content"], "再问")
 
     def test_send_blank_noop(self):
         srv = self._start([])
@@ -208,11 +209,11 @@ class DispatchTest(ChatBase):
         self.assertIn("tools", srv.requests[0])
         msgs = srv.requests[1]["messages"]
         roles = [m["role"] for m in msgs]
-        self.assertEqual(roles, ["user", "assistant", "tool"])
-        self.assertEqual(msgs[1]["tool_calls"][0]["function"]["name"], "read_file")
-        self.assertEqual(msgs[2]["tool_call_id"], "call_1")
-        self.assertEqual(msgs[2]["name"], "read_file")
-        self.assertIn("line-one", msgs[2]["content"])
+        self.assertEqual(roles, ["system", "user", "assistant", "tool"])
+        self.assertEqual(msgs[2]["tool_calls"][0]["function"]["name"], "read_file")
+        self.assertEqual(msgs[3]["tool_call_id"], "call_1")
+        self.assertEqual(msgs[3]["name"], "read_file")
+        self.assertIn("line-one", msgs[3]["content"])
         self.assertEqual(self.st["history"][-1]["content"], "读到了 line-one")
         self.assertEqual(self.st["history"][-1]["role"], "assistant")
         self.assertIn("读到了 line-one", out)
@@ -330,8 +331,8 @@ class HelperTest(ChatBase):
                                   {"id": "1", "type": "function",
                                    "function": {"name": "list_dir", "arguments": "{}"}}]}]
         t = client.history_tokens()
-        # 1(system)+1(summary)+8 + (1+4) + (0+4 + 2+0+8)；est_tokens("{}") 取整为 0
-        self.assertEqual(t, 1 + 1 + 8 + 5 + 14)
+        # 内置文档规则 + 1(system)+1(summary)+8 + (1+4) + (0+4 + 2+0+8)；est_tokens("{}") 取整为 0
+        self.assertEqual(t, client.est_tokens(config.BASE_SYSTEM) + 1 + 1 + 8 + 5 + 14)
 
     def test_build_messages(self):
         self.st["system"] = "S"
@@ -339,12 +340,23 @@ class HelperTest(ChatBase):
         self.st["history"] = [{"role": "user", "content": "q"}]
         msgs = client.build_messages()
         self.assertEqual(msgs[0]["role"], "system")
+        self.assertIn(config.BASE_SYSTEM, msgs[0]["content"])
         self.assertIn("S", msgs[0]["content"])
         self.assertIn(config.SUMMARY_PREFIX + "SUM", msgs[0]["content"])
         self.assertEqual(msgs[1]["content"], "q")
+        # 关闭工具后不再附带内置文档规则
+        self.st["tools"] = False
+        msgs = client.build_messages()
+        self.assertNotIn(config.BASE_SYSTEM, msgs[0]["content"])
+        self.assertIn("S", msgs[0]["content"])
         self.st["system"] = ""
         self.st["summary"] = ""
         self.assertEqual(client.build_messages()[0]["role"], "user")
+        # 系统提示为空但工具开启时仍有内置规则
+        self.st["tools"] = True
+        msgs = client.build_messages()
+        self.assertEqual(msgs[0]["role"], "system")
+        self.assertIn("read_document", msgs[0]["content"])
 
     def test_truncate_to_tokens(self):
         cut, tr = client._truncate_to_tokens("abcdefgh", 1)
