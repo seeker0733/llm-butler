@@ -1,10 +1,10 @@
 #!/bin/zsh
-# qwen4-cc.sh — 用本地 Qwen4 启动 Claude Code
+# butler-srv-cc — 用本地 Qwen4 启动 Claude Code
 # 作用：把 CC 的上下文窗口对齐到服务端实际 n_ctx（读 /props，避免按 1M 估算后撞限报错）。
 # 只连接已在运行的 llama-server（127.0.0.1:8080），不会另起服务。
 # 默认权限：acceptEdits（auto 模式的分类器请求会和主请求抢单 slot，必然超时）
 # 默认禁用 Task 子代理（非 auto 模式下子代理 handback 会被拒，报 SubagentHandback 错误）
-# 用法：qwen4-cc.sh [claude 的参数]
+# 用法：butler-srv-cc [claude 的参数]
 # 环境变量（可选）：QWEN4_PORT（默认 8080）、QWEN4_ALIAS（默认 qwen4-35b-a3b-abliterated）、
 #                   ANTHROPIC_BASE_URL（默认 http://127.0.0.1:$QWEN4_PORT）
 set -u

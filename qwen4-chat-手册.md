@@ -563,6 +563,7 @@ python3 -m unittest discover -s tests -p "test_tools.py"   # 只跑某个文件
 - `connect` 显示连接串与二维码路径；`--new-device` 通过管理接口为新手机/平板签发独立令牌，不影响已绑定设备。
 - `admin` 在本机默认浏览器打开 `http://127.0.0.1:<port>/admin`，由回环专用接口 `/admin/local-token` 自动填入管理口令；该接口对非本机请求返回 403，口令不出现在 URL 中。
 - `stop` 一起停止接入层与模型；单独起停模型仍可用 `qwen4-start.sh` / `qwen4-stop.sh` 作排障手段。
+- 同族辅助命令：`butler-srv-stat`（最近请求速度/token 统计）、`butler-srv-mem`（内存/swap 速览）、`butler-srv-cc`（用本地模型启动 Claude Code）；旧名 `qwen4-stat.sh` 等软链仍指向新文件，不影响老习惯。聊天主程序保持 `qwen4-chat.py` 不变。
 
 ### 15.4 配套脚本的参数化
 
@@ -570,8 +571,8 @@ python3 -m unittest discover -s tests -p "test_tools.py"   # 只跑某个文件
 
 ```sh
 QWEN4_MODEL=~/gguf/other.gguf QWEN4_PORT=8081 ./scripts/qwen4-start.sh
-QWEN4_PORT=8081 ./scripts/qwen4-cc.sh
-QWEN4_LOG=~/tools/qwen4.log ./scripts/qwen4-stat.sh
+QWEN4_PORT=8081 ./scripts/butler-srv-cc
+QWEN4_LOG=~/tools/qwen4.log ./scripts/butler-srv-stat
 ```
 
 ### 15.5 修改代码的注意点

@@ -35,9 +35,9 @@
 | `scripts/qwen4-start.sh` | 仅启动本地 llama-server（排障/单独启停用）。默认文本档 96K 上下文；`--vision` 加载视觉投影 |
 | `scripts/qwen4-stop.sh` | 停止 llama-server（先看 PID 文件，再按进程名兜底；同时清理接入层） |
 | `scripts/qwen4-vstart.sh` | 等价于 `qwen4-start.sh --vision`（兼容旧入口） |
-| `scripts/qwen4-stat.sh` | 从服务日志统计最近请求的生成速度与 token 数；`-w` 每 2 秒刷新 |
-| `scripts/qwen4-mem.sh` | macOS 内存 / swap 速览（只读）；`-w` 每 2 秒刷新 |
-| `scripts/qwen4-cc.sh` | 用本地模型启动 Claude Code：自动对齐上下文窗口，避免撞限 |
+| `scripts/butler-srv-stat` | 从服务日志统计最近请求的生成速度与 token 数；`-w` 每 2 秒刷新 |
+| `scripts/butler-srv-mem` | macOS 内存 / swap 速览（只读）；`-w` 每 2 秒刷新 |
+| `scripts/butler-srv-cc` | 用本地模型启动 Claude Code：自动对齐上下文窗口，避免撞限 |
 | `scripts/qwen4-gateway.py` | 接入层底层入口（由 `butler-srv-*` 内部调用，排障用） |
 
 所有脚本都支持环境变量覆盖默认路径与端口（见下文"环境变量"），不写死个人目录。
@@ -86,10 +86,12 @@ llama-server : ~/tools/llama.cpp/llama-server
 视觉投影      : ~/gguf/mmproj-BF16.gguf（仅 --vision 需要）
 ```
 
-可选：把脚本软链到 `~/tools`，就能在任意目录直接敲 `qwen4-start.sh` / `qwen4-chat.py`：
+可选：把脚本软链到 `~/tools`，就能在任意目录直接敲 `butler-srv-start` / `qwen4-chat.py`：
 
 ```sh
-for f in qwen4-start.sh qwen4-stop.sh qwen4-vstart.sh qwen4-stat.sh qwen4-mem.sh qwen4-cc.sh; do
+for f in butler-srv-start butler-srv-stop butler-srv-status butler-srv-connect butler-srv-admin \
+         butler-srv-stat butler-srv-mem butler-srv-cc \
+         qwen4-start.sh qwen4-stop.sh qwen4-vstart.sh qwen4-gateway.py; do
   ln -sf "$(pwd)/scripts/$f" ~/tools/$f
 done
 ln -sf "$(pwd)/qwen4-chat.py" ~/tools/qwen4-chat.py

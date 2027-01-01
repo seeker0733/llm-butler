@@ -1,8 +1,8 @@
 #!/bin/zsh
-# qwen4-mem.sh — 内存 / swap 速览（macOS，只读，不改任何设置）
+# butler-srv-mem — 内存 / swap 速览（macOS，只读，不改任何设置）
 # 用法：
-#   qwen4-mem.sh        输出一次
-#   qwen4-mem.sh -w     每 2 秒刷新（Ctrl+C 退出）
+#   butler-srv-mem        输出一次
+#   butler-srv-mem -w     每 2 秒刷新（Ctrl+C 退出）
 # 环境变量（可选）：QWEN4_PORT（默认 8080）、QWEN4_CACHE_DIR（默认 ~/tools/qwen4-cache）
 set -u
 
