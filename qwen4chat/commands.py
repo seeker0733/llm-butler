@@ -198,8 +198,8 @@ def cmd_help():
 多行输入：Enter 提交；Shift+Enter / Alt(Option)+Enter / Ctrl+J 换行。行编辑器启动时自动启用
       kitty 键盘协议（flag 1），Ghostty/kitty/WezTerm/iTerm2/Warp 等会把 Shift+Enter 报为独立序列；
       不支持该协议的终端（如 Terminal.app）可用 Ctrl+J、Option+Enter 或行尾 \\ + Enter 续行。
-工具：模型可自动调用 read_file / read_document / table(overview·query) / list_dir / search_text / fetch_url /
-      ask_user（免确认）与 table(export) / write_file / run_command（执行前弹出确认框：1 允许本次 / 2 本会话总是允许 / 3 拒绝并说明原因；
+工具：模型可自动调用 read_file / read_document / table（汇总免确认、导出需确认） / list_dir / search_text / fetch_url /
+      ask_user（免确认）与 write_file / run_command（执行前弹出确认框：1 允许本次 / 2 本会话总是允许 / 3 拒绝并说明原因；
       ↑↓ 或数字键选择、Enter 确认、Esc 取消，也可按 y/a/n 直选）。确认框第一行显示模型填写的
       purpose（目的）；write_file 写入前显示着色 unified diff，原文件自动备份到
       ~/.qwen4-chats/backups/（每目标保留 20 份），写入后做语法检查（.py/.sh/.bash/.zsh/.json/.toml），
@@ -208,9 +208,10 @@ def cmd_help():
       ask_user 用于向用户提 2-4 个选项的选择题；/tools off 可关闭。
 文档：read_document 把 PDF/Word/Excel/PPT 等转成文本：优先专用库，缺库用内置 zip/XML 兜底，
       再缺就返回带安装命令的错误（模型告知你，经同意后用 run_command 安装并重试）；/docs 体检。
-表格：求和/均值/计数/筛选/分组统计/导出汇总表一律用 table（别用 read_document 读表再心算）；
-      支持 .csv/.tsv/.xlsx/.xlsm/.ods/.xls（.xls 需 LibreOffice），流程 overview → query → export；
-      常看前几行原文可用 read_file；导出只写新文件，不覆盖原表。
+表格：你只用自然语言说需求（如「按月份汇总北京地区金额并存成新表」），
+      参数与操作由模型内部生成，无需输入代码或字段名；求和/均值/计数/筛选/分组/导出用 table
+      （别让模型读原文心算），看 PDF/Word/PPT 或浏览原文明细用 read_document；
+      支持 .csv/.tsv/.xlsx/.xlsm/.ods/.xls（.xls 需 LibreOffice）；导出只写新文件、弹确认框，不覆盖原表。
 环境变量：QWEN4_URL / QWEN4_MODEL / QWEN4_CHAT_DIR / QWEN4_INPUT_HIST=1（加密保存输入历史）。""")
 
 

@@ -539,6 +539,7 @@ TOOLS = {
                             "不要用 read_document 读原始表格再自己心算；read_document 仅用于浏览原文明细或非表格文档。"
                             "推荐流程：先用 operation=overview 看表头与列概况，再用 operation=query 做筛选/分组统计，"
                             "必要时用 operation=export 导出结果（只写新文件，绝不覆盖原表；会弹出确认框，调用时填写 purpose）。"
+                            "用户只用自然语言提需求，以上参数全部由你内部翻译填写，不要向用户展示或要求用户填写参数语法；"
                             "overview/query 必须提供 path；export 必须提供 output 与 path 或 source 之一，缺少参数时工具会返回明确错误。"),
             "parameters": {"type": "object", "properties": {
                 "path": {"type": "string", "description": "源表格路径（.csv/.tsv/.xlsx/.xlsm/.ods/.xls，支持 ~ 开头；.xls 需本机 LibreOffice 转换；overview/query 必填，export 时 path 与 source 二选一）"},

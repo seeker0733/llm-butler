@@ -540,11 +540,23 @@ class ToolIntegrationTest(unittest.TestCase):
     def test_system_prompt_tool_selection_and_examples(self):
         sys_msg = config.BASE_SYSTEM
         for phrase in ("【工具选型规则】", "一律用 table", "read_document", "read_file",
-                       "overview", "query", "export", ".ods", ".xls", "filters=", "agg="):
+                       "overview", "query", "export", ".ods", ".xls", "filters=", "agg=",
+                       "用户只用自然语言", "内部调用细节", "绝不要把参数语法",
+                       "仅你使用，不展示给用户", "工具参数（JSON、字段名、命令语法）都是内部实现细节"):
             self.assertIn(phrase, sys_msg)
         desc = tools.TOOLS["table"]["schema"]["function"]["description"]
-        self.assertIn(".ods", desc)
-        self.assertIn(".xls", desc)
+        for phrase in (".ods", ".xls", "用户只用自然语言", "不要向用户展示或要求用户填写参数语法"):
+            self.assertIn(phrase, desc)
+
+    def test_user_facing_help_uses_natural_language(self):
+        buf = StringIO()
+        with redirect_stdout(buf):
+            commands.handle_command("/help")
+        text = strip_ansi(buf.getvalue())
+        self.assertIn("自然语言", text)
+        self.assertIn("无需输入代码或字段名", text)
+        for internal in ("filters=", "agg=", "overview → query"):
+            self.assertNotIn(internal, text)
 
     def test_run_tool_call_readonly_no_confirm(self):
         with mock.patch.object(tools, "_confirm_tool") as cf:

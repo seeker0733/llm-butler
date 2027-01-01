@@ -45,7 +45,7 @@
 | 视觉投影 | `mmproj-BF16.gguf`（仅视觉档加载） |
 | 客户端 | Python 3.10+，**仅标准库**，零第三方依赖 |
 | 文档读取 | 优先 PyMuPDF / pdfplumber / pypdf / pdftotext / python-docx / openpyxl / python-pptx；缺库时用内置 `zipfile` + XML 兜底；旧格式走 macOS `textutil` 或 `libreoffice` |
-| 测试 | 标准库 `unittest` + `pty` + `ThreadingHTTPServer` mock SSE + 迷你 VT 模拟器，279 项 |
+| 测试 | 标准库 `unittest` + `pty` + `ThreadingHTTPServer` mock SSE + 迷你 VT 模拟器，280 项 |
 | 平台 | macOS / Linux（Windows 未验证） |
 
 ## 快速开始
@@ -134,23 +134,26 @@ ln -sf "$(pwd)/qwen4-chat.py" ~/tools/qwen4-chat.py
 
 ## 表格汇总
 
-**先分清场景**（系统提示已内置相同选型规则，模型会据此自动选择）：
+**你只需说自然语言**，例如：「把销售表按月份汇总北京地区的金额，算一下平均，再把结果存成新表」。
+`filters`、`agg`、`group_by`、`overview/query/export` 等参数与操作名都是**模型内部调用细节**，不需要你输入、也不该出现在对话里；口径不清时助手会用中文选择题跟你确认。
 
-| 你要做什么 | 用哪个工具 |
+| 你这样说（自然语言） | 助手内部做什么（不需你操作） |
 |---|---|
-| 求和 / 均值 / 计数 / 极值、按列筛选、分组统计、导出汇总表（**不论表大小**） | `table`，流程 `overview → query → export`；不要用 `read_document` 读表再心算 |
+| 「按月份汇总北京地区的金额，顺便算平均」 | 看表头 → 筛选地区 → 按月份分组求和/均值 → 先用中文说明口径再给结论 |
+| 「把金额超过 1000 的明细另存到桌面新表」 | 筛选后导出新的 `.xlsx`/`.csv`，弹确认框让你看目的、列和前几行 |
+| 「这份表有哪些列、多少行」 | 看工作表、行列数与列概况 |
+
+**场景分工**（系统提示已内置相同选型规则）：
+
+| 你要做什么 | 助手选用的工具 |
+|---|---|
+| 求和 / 均值 / 计数 / 极值、按列筛选、分组统计、导出汇总表（**不论表大小**） | `table`（内部按 `overview → query → export` 执行）；不用 `read_document` 读表再心算 |
 | 看 PDF / Word / PPT，或要浏览表格原文明细 / 备注（不做计算） | `read_document` |
 | 只想快速瞄一眼 CSV 前几行原文 | `read_file` |
 
-支持 `.csv` / `.tsv` / `.xlsx` / `.xlsm` / `.ods` / `.xls`：`.xlsx`/`.xlsm` 读优先 `openpyxl`、缺库用内置 zip/XML 兜底；`.ods` 纯标准库 zip/XML 直读（多工作表）；`.xls` 需本机 LibreOffice 无头转 `.xlsx` 后读取，缺转换器时给出安装或另存提示。**写 `.xlsx` 用纯标准库最小 OOXML 生成器，零依赖**：
+支持 `.csv` / `.tsv` / `.xlsx` / `.xlsm` / `.ods` / `.xls`：`.xlsx`/`.xlsm` 读优先 `openpyxl`、缺库用内置 zip/XML 兜底；`.ods` 纯标准库 zip/XML 直读（多工作表）；`.xls` 需本机 LibreOffice 无头转 `.xlsx` 后读取，缺转换器时给出安装或另存提示。**写 `.xlsx` 用纯标准库最小 OOXML 生成器，零依赖**。
 
-| 操作 | 做什么 | 确认 |
-|---|---|---|
-| `overview` | 工作表、行列数、表头、前 5 行、每列空值/唯一值概况 | 免确认 |
-| `query` | 按条件筛选（`=` `!=` `>` `>=` `<` `<=` `contains` `empty` `not_empty`）+ 按列分组 + `sum/count/avg/min/max` + 排序取前 N 行 | 免确认 |
-| `export` | 把结果另存为**新的** `.xlsx` 或 `.csv`（Excel/WPS/Numbers 可直接打开） | **确认框** |
-
-典型用法：先 `overview` 看表头，再 `query` 做 `filters="地区=北京; 金额>1000"`、`group_by="月份"`、`agg={"金额": ["sum", "avg"], "*": "count"}`；需要留档时用 `export` 指定新文件名与 `purpose`。导出只写单元格值，不含样式、公式、合并单元格与多工作表；**目标已存在则拒绝覆盖，原始表格始终不动**。确认框仅扫描前 2,000 行做有界预览，确认后按全表计算写入；读取时裁掉末尾整行空白，避免行数虚高。
+导出只写单元格值，不含样式、公式、合并单元格与多工作表；**目标已存在则拒绝覆盖，原始表格始终不动**。确认框仅扫描前 2,000 行做有界预览，确认后按全表计算写入；读取时裁掉末尾整行空白，避免行数虚高。
 
 ## 斜杠命令
 
@@ -203,7 +206,7 @@ llm-butler/
 │   ├── commands.py         # 斜杠命令、compact/undo/retry
 │   └── app.py              # 工具循环、CLI 解析、main
 ├── scripts/                # 启动 / 停止 / 统计 / 内存 / Claude Code 桥接
-├── tests/                  # 279 项回归测试
+├── tests/                  # 280 项回归测试
 ├── .github/workflows/      # GitHub Actions：每次推送自动跑全量测试
 ├── qwen4-chat-手册.md      # 详细使用手册
 ├── LICENSE                 # MIT
@@ -239,7 +242,7 @@ llm-butler/
 ## 测试
 
 ```sh
-python3 -m unittest discover -s tests          # 279 项，约 80 秒
+python3 -m unittest discover -s tests          # 280 项，约 80 秒
 python3 -m unittest discover -s tests -p "test_tools.py"
 ```
 

@@ -169,13 +169,15 @@
 |---|---|---|---|
 | `read_file` | 读取文本文件，返回带行号内容；拒绝二进制文件（文档会提示改用 `read_document`） | 免确认 | `path`（必填）、`start_line`、`end_line`、`max_chars`（默认 20000，上限 40000） |
 | `read_document` | 读取 PDF/Word/Excel/PPT/RTF/ODT 并转成文本；自动选工具，缺库时给安装命令 | 免确认 | `path`（必填）、`max_chars`（默认 12000，上限 15500）、`pages`（PDF）、`sheets`（Excel 表名或序号）、`slides`（PPT 页码） |
-| `table` | 对 .csv/.tsv/.xlsx 做概览、筛选与分组汇总，并可导出新的 .xlsx/.csv（只写新文件，不覆盖原表） | overview/query 免确认；**export 需确认** | `path`（必填）、`operation`（overview/query/export，默认 overview）、`sheet`、`filters`、`group_by`、`agg`、`columns`、`sort_by`、`desc`、`limit`（默认 20，上限 200）、`output`（export 新文件路径）、`source`、`purpose`（export 建议必填） |
+| `table` | 对 .csv/.tsv/.xlsx/.xlsm/.ods/.xls 做概览、筛选与分组汇总，并可导出新的 .xlsx/.csv（只写新文件，不覆盖原表） | 汇总免确认；**导出需确认** | `path`（必填）、`operation`（overview/query/export，默认 overview）、`sheet`、`filters`、`group_by`、`agg`、`columns`、`sort_by`、`desc`、`limit`（默认 20，上限 200）、`output`（export 新文件路径）、`source`、`purpose`（export 建议必填） |
 | `list_dir` | 列出目录内容（目录以 `/` 结尾） | 免确认 | `path`（默认 `.`）、`show_hidden`（默认 false） |
 | `search_text` | 在目录或单文件中逐行搜索文本，返回 `文件:行号: 内容` | 免确认 | `query`（必填）、`path`、`max_results`（默认 50，上限 200）、`regex`、`case_sensitive` |
 | `fetch_url` | HTTP GET 抓取 http/https 链接的文本内容 | 免确认 | `url`（必填）、`max_chars`（默认 20000，上限 40000） |
 | `ask_user` | 向用户提一个问题和 2–4 个互斥选项（可指定推荐项），↑↓/数字键选择，Esc 取消；非 TTY 返回“请选最保守方案” | 免确认 | `question`（必填）、`options`（必填，2–4 项字符串数组）、`recommended`（可选，1 起） |
 | `write_file` | 写入或覆盖本地文件：写前看目的与 diff、自动备份、写后语法检查，失败自动回滚 | **需确认** | `path`（必填）、`content`（必填）、`purpose`（建议必填：一句话目的） |
 | `run_command` | 在本机执行一条 shell 命令，返回退出码、stdout、stderr | **需确认** | `command`（必填）、`timeout`（默认 30 秒，上限 120 秒）、`purpose`（建议必填：一句话目的） |
+
+> 上表「参数」列是**模型内部调用字段**，供实现与排查参考；**用户只使用自然语言**，不需要输入工具名、参数名、JSON 或命令语法。
 
 限制与保护：
 
@@ -211,6 +213,15 @@
 
 ### 6.2.2 表格汇总（table）
 
+**用户只说自然语言**，例如：「把销售表按月份汇总北京地区的金额，算一下平均，再把结果存成新表」。
+`filters`、`agg`、`group_by`、`overview/query/export` 等参数与操作名都是**模型内部调用细节**，用户不需要了解或输入；口径不清时助手会用中文选择题确认，不会要求用户提供参数语法或代码。
+
+| 用户这样说（自然语言） | 助手内部做什么（不需用户操作） |
+|---|---|
+| 「按月份汇总北京地区的金额，顺便算平均」 | 看表头 → 筛选地区 → 按月份分组求和/均值 → 先用中文说明口径再给结论 |
+| 「把金额超过 1000 的明细另存到桌面新表」 | 筛选后导出新的 `.xlsx`/`.csv`，弹确认框显示目的、列与前几行 |
+| 「这份表有哪些列、多少行」 | 看工作表、行列数与列概况 |
+
 **工具选型（系统提示【工具选型规则】已内置，与下表一致）**：
 
 | 需求 | 用哪个工具 | 说明 |
@@ -219,7 +230,7 @@
 | 看 PDF / Word / PPT，或浏览表格原文明细 / 备注（不做计算） | `read_document` | 文档转文本，受字符上限约束 |
 | 只想瞄一眼 CSV 前几行原文 | `read_file` | 轻量文本读取 |
 
-`table` 的实现位于 `qwen4chat/table.py`，按 `overview → query → export` 三步使用：
+**模型内部参数参考（用户无需输入；实现位于 `qwen4chat/table.py`）**：按 `overview → query → export` 三步执行：
 
 | operation | 作用 | 确认 |
 |---|---|---|
@@ -233,7 +244,7 @@
 - 导出 `.xlsx` 用纯标准库最小 OOXML 生成器（inlineStr + 数值单元格，单工作表「汇总」），**不依赖 openpyxl**；导出 `.csv` 带 UTF-8 BOM 方便 Excel 打开。只写单元格值，不含样式、公式、合并单元格与多工作表。
 - **安全边界**：`export` 的目标必须尚不存在，已存在直接拒绝并提示换名，绝不覆盖原始表格；确认框第一行显示 `purpose`，非 TTY 默认拒绝。导出最多 20,000 行，单表读取最多 100,000 行 / 200 列。
 - **确认框性能与行数口径**：弹框前只扫描源表前 2,000 行做预览、展示前 5 行结果，且不预生成完整导出文件；确认后才按全表重新计算并写入，框内会提示预览口径。读取时自动裁掉表格末尾的整行空白（Excel 格式化空行、CSV 末尾空行），中间空行保留，避免行数与统计口径虚高。
-- 内置系统提示包含【工具选型规则】与【表格汇总规则（table）】：按场景选工具，先 `overview` 再 `query`，用中文说明分组口径与过滤/忽略情况，需留文件时再 `export`，并附带 `filters` / `agg` / `export` 参数示例。
+- 内置系统提示包含【工具选型规则】、【表格汇总规则（table）】与【交互规则】：明确「用户只用自然语言、参数由模型内部生成、绝不向用户展示参数语法」；按场景选工具，先 `overview` 再 `query`，用中文说明分组口径与过滤/忽略情况，需留文件时再 `export`，并附带仅供模型使用的参数示例。
 
 ### 6.3 确认交互（CC 风格）
 
@@ -510,7 +521,7 @@ cp ~/tools/qwen4-chat.py.bak-20270101-0220 ~/tools/qwen4-chat.py
 
 ```sh
 cd ~/projects/qwen4-chat
-python3 -m unittest discover -s tests        # 279 项，约 80 秒
+python3 -m unittest discover -s tests        # 280 项，约 80 秒
 python3 -m unittest discover -s tests -p "test_tools.py"   # 只跑某个文件
 ```
 

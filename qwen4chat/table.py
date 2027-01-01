@@ -620,7 +620,8 @@ def overview_text(sheet, source):
         tag = "，数值列" if numeric >= max(1, len(vals) - empty) * 0.7 else ""
         stats.append(f"  {h}：空值 {empty} / 唯一 {unique}{tag}")
     lines.append("列概况：\n" + "\n".join(stats))
-    lines.append("下一步：operation=query 做筛选/分组汇总，或 operation=export 导出新文件。")
+    lines.append("下一步（模型内部）：用 operation=query 做筛选/分组汇总，或用 operation=export 导出新文件；"
+                 "用中文向用户说明，不要把参数语法展示给用户。")
     return "\n".join(lines)
 
 
