@@ -1,7 +1,8 @@
-# qwen4-chat 使用手册
+# llm-butler 使用手册
 
-> 适用版本：qwen4-chat 0.2.0（仓库 `~/projects/qwen4-chat`，`~/tools/` 下为符号链接；约 2600 行、10 个模块，零第三方依赖）
+> 适用版本：llm-butler 0.2.0（GitHub `seeker0733/llm-butler`，本地仓库 `~/projects/qwen4-chat`，`~/tools/` 下为符号链接；约 4300 行、11 个模块，零第三方依赖）
 > 对接服务：本地 llama.cpp `llama-server`（默认 `http://127.0.0.1:8080/v1`）
+> 关于名字：项目 2027-01-01 由 `qwen4-chat` 改名为 `llm-butler`；命令前缀 `qwen4-*`、包名 `qwen4chat`、环境变量 `QWEN4_*`、会话目录 `~/.qwen4-chats` 保持不变。
 
 ---
 
@@ -384,7 +385,7 @@
 
 | 路径 | 说明 |
 |---|---|
-| `~/projects/qwen4-chat/` | 代码仓库（git，MIT）：`qwen4-chat.py` 入口、`qwen4chat/` 包（11 个模块）、`scripts/`、`tests/`、README、本手册 |
+| `~/projects/qwen4-chat/` | 代码仓库（git，MIT，GitHub 仓库名 `llm-butler`）：`qwen4-chat.py` 入口、`qwen4chat/` 包（11 个模块）、`scripts/`、`tests/`、`.github/workflows/`、README、本手册 |
 | `~/tools/qwen4-chat.py`、`~/tools/qwen4-*.sh` | 指向仓库文件的符号链接（旧命令照常可用） |
 | `~/tools/qwen4-chat.py.bak-*` | 拆分前的单文件备份（保留不动） |
 | `~/tools/qwen4.pid` / `qwen4.cmd` | 服务 PID 与启动参数记录 |
@@ -475,7 +476,7 @@ cp ~/tools/qwen4-chat.py.bak-20270101-0220 ~/tools/qwen4-chat.py
 
 ### 15.1 仓库与模块
 
-代码在 `~/projects/qwen4-chat`（git 仓库，公开于 GitHub，MIT 许可），`~/tools/` 下的 `qwen4-chat.py` 与 `qwen4-*.sh` 是指向仓库文件的符号链接。模块划分见仓库 `README.md` 的“目录结构”：`config`（配置/state）、`ui`（样式/渲染/状态栏）、`store`（会话/历史）、`server`（服务探测/参数）、`client`（流式请求/消息组装）、`media`（图片）、`tools`（工具/确认框/写入安全）、`docs`（文档转文本与工具探测）、`lineedit`（行编辑器）、`commands`（斜杠命令）、`app`（主流程）。`app` 与 `commands` 互相引用，用函数内延迟导入避免循环依赖。
+代码在 `~/projects/qwen4-chat`（git 仓库，公开于 GitHub `seeker0733/llm-butler`，MIT 许可；旧名 `qwen4-chat` 自动跳转），`~/tools/` 下的 `qwen4-chat.py` 与 `qwen4-*.sh` 是指向仓库文件的符号链接。每次推送由 `.github/workflows/tests.yml` 在 macOS 上自动跑全量测试。模块划分见仓库 `README.md` 的“目录结构”：`config`（配置/state）、`ui`（样式/渲染/状态栏）、`store`（会话/历史）、`server`（服务探测/参数）、`client`（流式请求/消息组装）、`media`（图片）、`tools`（工具/确认框/写入安全）、`docs`（文档转文本与工具探测）、`lineedit`（行编辑器）、`commands`（斜杠命令）、`app`（主流程）。`app` 与 `commands` 互相引用，用函数内延迟导入避免循环依赖。
 
 ### 15.2 运行回归测试
 
