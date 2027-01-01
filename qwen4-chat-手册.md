@@ -1,6 +1,6 @@
 # llm-butler 使用手册
 
-> 适用版本：llm-butler 0.2.0（GitHub `seeker0733/llm-butler`，本地仓库 `~/projects/qwen4-chat`，`~/tools/` 下为符号链接；约 4900 行、12 个模块，零第三方依赖）
+> 适用版本：llm-butler 0.2.0（GitHub `seeker0733/llm-butler`，本地仓库 `~/projects/qwen4-chat`，`~/tools/` 下为符号链接；约 4900 行、13 个模块，零第三方依赖）
 > 对接服务：本地 llama.cpp `llama-server`（默认 `http://127.0.0.1:8080/v1`）
 > 关于名字：项目 2027-01-01 由 `qwen4-chat` 改名为 `llm-butler`；命令前缀 `qwen4-*`、包名 `qwen4chat`、环境变量 `QWEN4_*`、会话目录 `~/.qwen4-chats` 保持不变。
 
@@ -424,7 +424,7 @@
 
 | 路径 | 说明 |
 |---|---|
-| `~/projects/qwen4-chat/` | 代码仓库（git，MIT，GitHub 仓库名 `llm-butler`）：`qwen4-chat.py` 入口、`qwen4chat/` 包（12 个模块）、`scripts/`、`tests/`、`.github/workflows/`、README、本手册 |
+| `~/projects/qwen4-chat/` | 代码仓库（git，MIT，GitHub 仓库名 `llm-butler`）：`qwen4-chat.py` 入口、`qwen4chat/` 包（13 个模块）、`scripts/`、`tests/`、`.github/workflows/`、README、本手册 |
 | `~/tools/qwen4-chat.py`、`~/tools/qwen4-*.sh` | 指向仓库文件的符号链接（旧命令照常可用） |
 | `~/tools/qwen4-chat.py.bak-*` | 拆分前的单文件备份（保留不动） |
 | `~/tools/qwen4.pid` / `qwen4.cmd` | 服务 PID 与启动参数记录 |
@@ -515,13 +515,13 @@ cp ~/tools/qwen4-chat.py.bak-20270101-0220 ~/tools/qwen4-chat.py
 
 ### 15.1 仓库与模块
 
-代码在 `~/projects/qwen4-chat`（git 仓库，公开于 GitHub `seeker0733/llm-butler`，MIT 许可；旧名 `qwen4-chat` 自动跳转），`~/tools/` 下的 `qwen4-chat.py` 与 `qwen4-*.sh` 是指向仓库文件的符号链接。每次推送由 `.github/workflows/tests.yml` 在 macOS 上自动跑全量测试。模块划分见仓库 `README.md` 的“目录结构”：`config`（配置/state）、`ui`（样式/渲染/状态栏）、`store`（会话/历史）、`server`（服务探测/参数）、`client`（流式请求/消息组装）、`media`（图片）、`tools`（工具/确认框/写入安全）、`docs`（文档转文本与工具探测）、`table`（表格概览/筛选分组统计/最小 OOXML 写入）、`lineedit`（行编辑器）、`commands`（斜杠命令）、`app`（主流程）。`app` 与 `commands` 互相引用，用函数内延迟导入避免循环依赖。
+代码在 `~/projects/qwen4-chat`（git 仓库，公开于 GitHub `seeker0733/llm-butler`，MIT 许可；旧名 `qwen4-chat` 自动跳转），`~/tools/` 下的 `qwen4-chat.py` 与 `qwen4-*.sh` 是指向仓库文件的符号链接。每次推送由 `.github/workflows/tests.yml` 在 macOS 上自动跑全量测试。模块划分见仓库 `README.md` 的“目录结构”：`config`（配置/state）、`ui`（样式/渲染/状态栏）、`store`（会话/历史）、`server`（服务探测/参数）、`client`（流式请求/消息组装）、`media`（图片）、`tools`（工具/确认框/写入安全）、`docs`（文档转文本与工具探测）、`table`（表格概览/筛选分组统计/最小 OOXML 写入）、`gateway`（轻量私有接入层：转发/令牌/通道控制/主机状态）、`lineedit`（行编辑器）、`commands`（斜杠命令）、`app`（主流程）。`app` 与 `commands` 互相引用，用函数内延迟导入避免循环依赖。
 
 ### 15.2 运行回归测试
 
 ```sh
 cd ~/projects/qwen4-chat
-python3 -m unittest discover -s tests        # 280 项，约 80 秒
+python3 -m unittest discover -s tests        # 289 项，约 80 秒
 python3 -m unittest discover -s tests -p "test_tools.py"   # 只跑某个文件
 ```
 
@@ -533,6 +533,7 @@ python3 -m unittest discover -s tests -p "test_tools.py"   # 只跑某个文件
 | `test_ui.py` | 去色、显示宽度、Markdown 渲染跨分片、非 TTY 不启用滚动区 |
 | `test_tools.py` | 9 个工具的实现与错误、`run_tool_call` 参数校验/非 TTY 拒绝/中断、安装类命令与长命令检测、purpose 显示、长输出提醒、拒绝模板、`ask_user` 校验与非 TTY 分支 |
 | `test_docs.py` | 文档转文本：docx/xlsx/pptx 的 zip/XML 兜底（段落、表格、多表、幻灯片排序）、PDF 后端选择/分页/截断/加密、旧格式缺工具提示、`probe` 体检、`read_document` 工具、`read_file` 拒绝文档、`/docs`、`/file` 文档块、内置系统提示 |
+| `test_gateway.py` | 令牌存储（仅摘要）、L0/L1/L2 分层日志与过期、排队与踢人释放槽位、主机状态中文结论与指标、HTTP 鉴权/SSE 转发/上游鉴权/设备管理/踢人后排队请求继续执行 |
 | `test_table.py` | CSV/TSV/XLSX 读取（共享字符串、内联字符串、多表、缺 `r` 属性、GBK/BOM、错误）、overview、筛选/分组/聚合/排序/截断、导出 `.xlsx` 与 `.csv`、拒绝覆盖、`docs.extract` 回读、`table` 工具按需确认与确认框预览 |
 | `test_write_safety.py` | 备份与保留份数、权限保留、原子写、语法检查与回滚、自改检测、diff 预览、确认框布局 |
 | `test_commands.py` | 各斜杠命令、`/compact` `/undo` `/retry`、CLI 解析 |

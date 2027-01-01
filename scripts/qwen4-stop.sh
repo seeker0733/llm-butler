@@ -6,6 +6,16 @@ set -u
 
 PIDFILE="${QWEN4_PIDFILE:-$HOME/tools/qwen4.pid}"
 PATTERN="${QWEN4_STOP_PATTERN:-llama-server.*Qwen4-35B-A3B-abliterated}"
+GW_PIDFILE="${QWEN4_GATEWAY_PIDFILE:-$HOME/tools/qwen4-gateway.pid}"
+
+if [ -f "$GW_PIDFILE" ]; then
+  gp=$(cat "$GW_PIDFILE" 2>/dev/null)
+  if [ -n "$gp" ] && kill -0 "$gp" 2>/dev/null; then
+    kill "$gp" 2>/dev/null
+    echo "已停止接入层（PID: $gp）"
+  fi
+  rm -f "$GW_PIDFILE"
+fi
 
 pids=()
 if [ -f "$PIDFILE" ]; then

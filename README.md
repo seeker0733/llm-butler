@@ -33,6 +33,7 @@
 | `scripts/qwen4-stat.sh` | 从服务日志统计最近请求的生成速度与 token 数；`-w` 每 2 秒刷新 |
 | `scripts/qwen4-mem.sh` | macOS 内存 / swap 速览（只读）；`-w` 每 2 秒刷新 |
 | `scripts/qwen4-cc.sh` | 用本地模型启动 Claude Code：自动对齐上下文窗口，避免撞限 |
+| `scripts/qwen4-gateway.py` | 轻量私有接入层：转发 + 令牌鉴权 + 通道控制 + 主机能力状态（默认不启动） |
 
 所有脚本都支持环境变量覆盖默认路径与端口（见下文"环境变量"），不写死个人目录。
 
@@ -45,7 +46,7 @@
 | 视觉投影 | `mmproj-BF16.gguf`（仅视觉档加载） |
 | 客户端 | Python 3.10+，**仅标准库**，零第三方依赖 |
 | 文档读取 | 优先 PyMuPDF / pdfplumber / pypdf / pdftotext / python-docx / openpyxl / python-pptx；缺库时用内置 `zipfile` + XML 兜底；旧格式走 macOS `textutil` 或 `libreoffice` |
-| 测试 | 标准库 `unittest` + `pty` + `ThreadingHTTPServer` mock SSE + 迷你 VT 模拟器，280 项 |
+| 测试 | 标准库 `unittest` + `pty` + `ThreadingHTTPServer` mock SSE + 迷你 VT 模拟器，289 项 |
 | 平台 | macOS / Linux（Windows 未验证） |
 
 ## 快速开始
@@ -155,6 +156,20 @@ ln -sf "$(pwd)/qwen4-chat.py" ~/tools/qwen4-chat.py
 
 导出只写单元格值，不含样式、公式、合并单元格与多工作表；**目标已存在则拒绝覆盖，原始表格始终不动**。确认框仅扫描前 2,000 行做有界预览，确认后按全表计算写入；读取时裁掉末尾整行空白，避免行数虚高。
 
+## 私有接入层（移动端入口）
+
+`qwen4chat/gateway.py` 是给手机 App 用的极轻转发层：**只转发** OpenAI 兼容接口（`/v1/chat/completions` SSE、`/v1/models`、`/props`、`/health`），不执行工具、不跑模型、不落盘会话或正文；llama-server 仍只监听 `127.0.0.1`，本机 CLI 行为不变。
+
+```sh
+QWEN4_GATEWAY=1 QWEN4_GATEWAY_HOST=127.0.0.1 QWEN4_GATEWAY_PORT=8090 \
+  QWEN4_GATEWAY_TOKEN=<设备令牌> QWEN4_GATEWAY_ADMIN=<管理口令> ~/tools/qwen4-start.sh
+~/tools/qwen4-gateway.py add "我的手机"        # 生成设备令牌（仅显示一次）
+~/tools/qwen4-gateway.py list                  # 查看设备令牌
+~/tools/qwen4-gateway.py status                # 中文主机状态结论 + 技术指标
+```
+
+监听非本机地址时**必须**同时设置独立的 `QWEN4_GATEWAY_TOKEN` 与 `QWEN4_GATEWAY_ADMIN`；令牌只以 SHA-256 摘要保存。管理页 `/admin` 提供设备列表、启停/吊销、当前占用与「踢出让出通道」（关闭上游连接，让 llama-server 释放槽位）。`/v1/status` 返回中文结论层与可展开的技术指标层（视觉档、排队、速度、内存/swap、缓存占用）。日志默认只记元数据（L0），诊断模式限时开启（L1），正文排障模式永不默认开启（L2），可用 `clear-debug-logs` 一键清除。
+
 ## 斜杠命令
 
 | 命令 | 说明 |
@@ -202,11 +217,12 @@ llm-butler/
 │   ├── tools.py            # 9 个工具、确认框、备份/原子写/语法检查/回滚
 │   ├── docs.py             # 文档转文本、多级兜底、环境体检
 │   ├── table.py            # 表格概览/筛选分组统计、最小 OOXML 写入
+│   ├── gateway.py          # 轻量私有接入层：转发/令牌/通道控制/主机状态/分层日志
 │   ├── lineedit.py         # 行编辑器（菜单、补全、历史、多行、kitty 协议）
 │   ├── commands.py         # 斜杠命令、compact/undo/retry
 │   └── app.py              # 工具循环、CLI 解析、main
-├── scripts/                # 启动 / 停止 / 统计 / 内存 / Claude Code 桥接
-├── tests/                  # 280 项回归测试
+├── scripts/                # 启动 / 停止 / 统计 / 内存 / Claude Code 桥接 / 私有接入层入口
+├── tests/                  # 289 项回归测试
 ├── .github/workflows/      # GitHub Actions：每次推送自动跑全量测试
 ├── qwen4-chat-手册.md      # 详细使用手册
 ├── LICENSE                 # MIT
@@ -242,7 +258,7 @@ llm-butler/
 ## 测试
 
 ```sh
-python3 -m unittest discover -s tests          # 280 项，约 80 秒
+python3 -m unittest discover -s tests          # 289 项，约 80 秒
 python3 -m unittest discover -s tests -p "test_tools.py"
 ```
 

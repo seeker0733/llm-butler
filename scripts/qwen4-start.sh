@@ -14,6 +14,9 @@
 #   QWEN4_PIDFILE=~/tools/qwen4.pid            PID 文件
 #   QWEN4_CMDFILE=~/tools/qwen4.cmd            启动参数记录（供 /args 查询）
 #   QWEN4_CACHE_DIR=~/tools/qwen4-cache        磁盘 prompt 缓存（上限 2GB，明文，可随时删）
+#   QWEN4_GATEWAY=1                          一并启动私有接入层（默认关闭，不影响本机 CLI）
+#   QWEN4_GATEWAY_HOST / PORT                 接入层监听地址与端口（默认 127.0.0.1:8090）
+#   QWEN4_GATEWAY_TOKEN / ADMIN               设备令牌与管理口令（监听非本机时必填）
 # 切换档位：先 qwen4-stop.sh 再按需 start（mmproj 不支持热加载）
 set -u
 
@@ -140,6 +143,16 @@ for i in {1..150}; do
     fi
     echo "上下文：$CTX tokens | 磁盘缓存：$CACHE_DIR（上限 2GB）"
     echo "日志：$LOG"
+    if [ "${QWEN4_GATEWAY:-0}" = "1" ]; then
+      GW_HOST="${QWEN4_GATEWAY_HOST:-127.0.0.1}"
+      GW_PORT="${QWEN4_GATEWAY_PORT:-8090}"
+      GW_LOG="${QWEN4_GATEWAY_LOG:-$HOME/tools/qwen4-gateway.log}"
+      GW_PID="${QWEN4_GATEWAY_PIDFILE:-$HOME/tools/qwen4-gateway.pid}"
+      QWEN4_GATEWAY_UPSTREAM="http://127.0.0.1:$PORT" \
+        nohup python3 "$SELF_DIR/qwen4-gateway.py" serve >>"$GW_LOG" 2>&1 &
+      echo $! > "$GW_PID"
+      echo "接入层已启动：http://$GW_HOST:$GW_PORT（管理页 /admin，日志 $GW_LOG）"
+    fi
     exit 0
   fi
   sleep 1
