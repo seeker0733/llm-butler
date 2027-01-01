@@ -23,6 +23,7 @@ MAX_COLS = 200               # 单个工作表最多读取的列
 MAX_EXPORT_ROWS = 20_000     # 导出结果最多行数
 MAX_OUTPUT_CHARS = 12_000    # 单次返回文本上限
 PREVIEW_ROWS = 5             # overview 与确认框预览行数
+PREVIEW_SCAN_ROWS = 2_000    # 确认框预览最多扫描的源数据行（避免大表确认前卡顿）
 
 FILTER_OPS = ("=", "!=", ">", ">=", "<", "<=", "contains", "empty", "not_empty")
 AGGS = ("sum", "count", "avg", "min", "max")
@@ -112,7 +113,15 @@ def _pad_rows(rows, width):
     return out
 
 
-def _read_delimited(path, delim):
+def _drop_trailing_blanks(rows):
+    """去掉末尾整行皆空的行（Excel 格式化尾随空行 / CSV 末尾空行），保留中间空行。"""
+    out = list(rows)
+    while out and not any(str(v).strip() for v in out[-1]):
+        out.pop()
+    return out
+
+
+def _read_delimited(path, delim, max_rows=MAX_ROWS):
     with open(path, "rb") as f:
         raw = f.read()
     if b"\x00" in raw[:8192]:
@@ -132,10 +141,10 @@ def _read_delimited(path, delim):
     headers = _unique_headers(head[:MAX_COLS])
     rows = []
     for row in reader:
-        if len(rows) >= MAX_ROWS:
+        if len(rows) >= max_rows:
             break
         rows.append([_cell_str(x).strip() for x in row[:len(headers)]])
-    return Sheet(os.path.basename(path), headers, _pad_rows(rows, len(headers)))
+    return Sheet(os.path.basename(path), headers, _drop_trailing_blanks(_pad_rows(rows, len(headers))))
 
 
 def _xlsx_sheet_list(z):
@@ -167,7 +176,7 @@ def _xlsx_sheet_list(z):
     return sheets, shared, names
 
 
-def _read_xlsx_zip(path, sheet=None):
+def _read_xlsx_zip(path, sheet=None, max_rows=MAX_ROWS):
     with zipfile.ZipFile(path) as z:
         sheets, shared, names = _xlsx_sheet_list(z)
         chosen = _pick_sheet([n for n, _ in sheets], sheet)
@@ -177,7 +186,7 @@ def _read_xlsx_zip(path, sheet=None):
         root = ET.fromstring(z.read(target))
         grid, data_rows = [], 0
         for row in root.iter(_SS + "row"):
-            if data_rows >= MAX_ROWS + 1:
+            if data_rows >= max_rows + 1:
                 break
             cells = {}
             col = 0
@@ -210,11 +219,11 @@ def _read_xlsx_zip(path, sheet=None):
         if not grid:
             raise TableError(f"工作表 {chosen} 为空")
         headers = _unique_headers(grid[0][:MAX_COLS])
-        rows = _pad_rows(grid[1:], len(headers))
+        rows = _drop_trailing_blanks(_pad_rows(grid[1:], len(headers)))
         return Sheet(chosen, headers, rows)
 
 
-def _read_xlsx_openpyxl(path, sheet=None):
+def _read_xlsx_openpyxl(path, sheet=None, max_rows=MAX_ROWS):
     import openpyxl
     wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
     try:
@@ -222,14 +231,14 @@ def _read_xlsx_openpyxl(path, sheet=None):
         chosen = _pick_sheet(names, sheet)
         ws = wb[chosen]
         grid = []
-        for row in ws.iter_rows(max_row=MAX_ROWS + 1, max_col=MAX_COLS, values_only=True):
+        for row in ws.iter_rows(max_row=max_rows + 1, max_col=MAX_COLS, values_only=True):
             grid.append([_cell_str(v).strip() for v in row])
-            if len(grid) > MAX_ROWS:
+            if len(grid) > max_rows:
                 break
         if not grid:
             raise TableError(f"工作表 {chosen} 为空")
         headers = _unique_headers(grid[0])
-        return Sheet(chosen, headers, _pad_rows(grid[1:], len(headers)))
+        return Sheet(chosen, headers, _drop_trailing_blanks(_pad_rows(grid[1:], len(headers))))
     finally:
         wb.close()
 
@@ -250,8 +259,8 @@ def _pick_sheet(names, spec):
     raise TableError(f"找不到工作表 {spec}（可用：{'、'.join(names)}）")
 
 
-def load(path, sheet=None):
-    """读取单个工作表；支持 .csv / .tsv / .xlsx。"""
+def load(path, sheet=None, max_rows=MAX_ROWS):
+    """读取单个工作表；支持 .csv / .tsv / .xlsx，max_rows 限制最多读取的数据行。"""
     p = os.path.expanduser(str(path or ""))
     if not p:
         raise TableError("path 不能为空")
@@ -259,20 +268,26 @@ def load(path, sheet=None):
         raise TableError(f"这是目录不是表格：{p}")
     if not os.path.isfile(p):
         raise TableError(f"文件不存在：{p}")
+    try:
+        max_rows = int(max_rows)
+    except (TypeError, ValueError):
+        raise TableError("max_rows 必须是正整数")
+    if max_rows < 1:
+        raise TableError("max_rows 必须是正整数")
     ext = os.path.splitext(p)[1].lower()
     if ext in (".csv", ".tsv"):
-        return _read_delimited(p, "\t" if ext == ".tsv" else ",")
+        return _read_delimited(p, "\t" if ext == ".tsv" else ",", max_rows)
     if ext == ".xlsx":
         try:
             import openpyxl  # noqa: F401
         except ImportError:
-            return _read_xlsx_zip(p, sheet)
+            return _read_xlsx_zip(p, sheet, max_rows)
         try:
-            return _read_xlsx_openpyxl(p, sheet)
+            return _read_xlsx_openpyxl(p, sheet, max_rows)
         except TableError:
             raise
         except Exception:
-            return _read_xlsx_zip(p, sheet)
+            return _read_xlsx_zip(p, sheet, max_rows)
     if ext in (".xls", ".ods", ".xlsm"):
         raise TableError(f"暂不支持 {ext}：请先另存为 .xlsx 或 .csv 后再汇总（可用 read_document 读取其内容）")
     raise TableError(f"不是表格文件（{ext or '无扩展名'}）：仅支持 .csv / .tsv / .xlsx")
@@ -605,8 +620,13 @@ def _atomic_write(path, data):
         raise
 
 
-def export_preview(args):
-    """导出前的校验与预览（不写文件）；返回 (path, data, headers, rows, notes)。"""
+def export_preview(args, preview=False):
+    """导出前的校验与预览（不写文件）；返回 (path, data, headers, rows, notes)。
+
+    preview=True 供确认框调用：最多扫描 PREVIEW_SCAN_ROWS 行源数据、仅保留前
+    PREVIEW_ROWS 行结果，且不生成完整导出字节（data 为 b""），与大表规模解耦；
+    实际写入仍在确认后由 execute 重新按全表计算。
+    """
     raw = str(args.get("output") or "").strip()
     if not raw:
         raise TableError("导出必须提供 output 目标路径（新文件名）")
@@ -619,12 +639,23 @@ def export_preview(args):
     src = str(args.get("source") or args.get("path") or "").strip()
     if not src:
         raise TableError("导出必须提供 source 源表格路径")
-    sheet = load(src, args.get("sheet"))
+    scan_rows = (PREVIEW_SCAN_ROWS + 1) if preview else MAX_ROWS
+    sheet = load(src, args.get("sheet"), max_rows=scan_rows)
+    truncated = preview and len(sheet.rows) > PREVIEW_SCAN_ROWS
+    if truncated:
+        sheet.rows = sheet.rows[:PREVIEW_SCAN_ROWS]
     headers, rows, notes, matched = query(
         sheet, filters=args.get("filters"), group_by=args.get("group_by"),
         agg=args.get("agg"), columns=args.get("columns"),
         sort_by=args.get("sort_by"), desc=args.get("desc"),
         limit=None, include_all=True)
+    if preview:
+        # 部分扫描下的聚合/忽略统计不是全表口径，避免误导用户
+        preview_notes = [
+            (f"预览仅扫描前 {PREVIEW_SCAN_ROWS:,} 行源数据；确认后按全表计算并写入，实际结果可能更多"
+             if truncated else f"预览结果共 {len(rows):,} 行；确认后按同样口径写入")
+        ]
+        return out, b"", headers, rows[:PREVIEW_ROWS], preview_notes
     if len(rows) > MAX_EXPORT_ROWS:
         rows = rows[:MAX_EXPORT_ROWS]
         notes.append(f"导出已截断到 {MAX_EXPORT_ROWS} 行（结果共 {matched} 行）")

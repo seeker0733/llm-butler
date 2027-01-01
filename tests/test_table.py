@@ -3,6 +3,7 @@ import csv
 import io
 import json
 import os
+import sys
 import unittest
 import zipfile
 from xml.sax.saxutils import escape
@@ -172,6 +173,55 @@ class TableLoadTest(unittest.TestCase):
         with self.assertRaisesRegex(table.TableError, "越界"):
             table.load(p, "9")
 
+    def test_trailing_blank_rows_trimmed_csv_and_xlsx(self):
+        p = self._csv("月份,金额\n1月,100\n\n2月,200\n\n\n")
+        sh = table.load(p)
+        self.assertEqual(sh.height, 3)          # 中间空行保留，末尾空行裁掉
+        self.assertEqual(sh.rows[1], ["", ""])
+        self.assertIn("3 行 × 2 列", table.execute({"path": p}))
+
+        x = os.path.join(self.dir, "blank.xlsx")
+        make_xlsx(x, [("S", ["月份", "金额"], [["1月", "100"], ["", ""], ["2月", "200"]], False)])
+        with zipfile.ZipFile(x) as z:
+            entries = {n: z.read(n) for n in z.namelist()}
+        xml = entries["xl/worksheets/sheet1.xml"].decode().replace(
+            "</sheetData>", '<row r="5"/><row r="6"><c r="A6" s="1"/></row></sheetData>')
+        entries["xl/worksheets/sheet1.xml"] = xml.encode()
+        with zipfile.ZipFile(x, "w") as z:
+            for n, data in entries.items():
+                z.writestr(n, data)
+        sh2 = table.load(x)
+        self.assertEqual(sh2.height, 3)
+        self.assertEqual(sh2.rows[1], ["", ""])
+        self.assertEqual(sh2.rows[2], ["2月", "200"])
+        self.assertIn("3 行 × 2 列", table.execute({"path": x}))
+
+    def test_load_xlsx_openpyxl_drops_trailing_blanks(self):
+        ws = mock.Mock()
+        ws.iter_rows.return_value = [
+            ("月份", "金额"), ("1月", "100"), (None, None), ("2月", "200"), (None, None),
+        ]
+        wb = mock.MagicMock()
+        wb.sheetnames = ["销售"]
+        wb.__getitem__.return_value = ws
+        fake = mock.Mock()
+        fake.load_workbook.return_value = wb
+        p = os.path.join(self.dir, "any.xlsx")
+        with open(p, "wb"):
+            pass
+        with mock.patch.dict(sys.modules, {"openpyxl": fake}):
+            sh = table.load(p, max_rows=10)
+        self.assertEqual(sh.rows, [["1月", "100"], ["", ""], ["2月", "200"]])
+
+    def test_load_max_rows(self):
+        p = self._csv("a,b\n1,2\n3,4\n5,6\n")
+        self.assertEqual(table.load(p, max_rows=2).rows, [["1", "2"], ["3", "4"]])
+        x = os.path.join(self.dir, "m.xlsx")
+        make_xlsx(x, [("S", ["a", "b"], [["1", "2"], ["3", "4"], ["5", "6"]], False)])
+        self.assertEqual(table.load(x, max_rows=2).rows, [["1", "2"], ["3", "4"]])
+        with self.assertRaisesRegex(table.TableError, "正整数"):
+            table.load(p, max_rows=0)
+
     @unittest.skipUnless(table.docs is not None, "docs 模块可用")
     def test_xlsx_roundtrip_with_docs_extract(self):
         p = os.path.join(self.dir, "out.xlsx")
@@ -324,14 +374,38 @@ class ExportTest(unittest.TestCase):
         self.assertIn("截断到 1 行", r)
         self.assertEqual(table.load(cap).height, 1)
 
+    def test_export_preview_bounded(self):
+        big = os.path.join(self.dir, "big.csv")
+        with open(big, "w", encoding="utf-8") as f:
+            f.write("编号,金额\n" + "".join(f"{i},{i * 10}\n" for i in range(1, 11)))
+        args = {"operation": "export", "path": big, "output": os.path.join(self.dir, "out.xlsx")}
+        with mock.patch.object(table, "PREVIEW_SCAN_ROWS", 3), \
+             mock.patch.object(table, "_xlsx_bytes", side_effect=AssertionError("预览不应序列化全表")):
+            out, data, headers, rows, notes = table.export_preview(args, preview=True)
+        self.assertEqual(out, args["output"])
+        self.assertEqual(data, b"")
+        self.assertEqual(headers, ["编号", "金额"])
+        self.assertEqual(rows, [["1", "10"], ["2", "20"], ["3", "30"]])
+        self.assertTrue(any("预览仅扫描前 3 行" in n for n in notes))
+        # 未触发扫描上限时给出精确预览行数
+        small = dict(args, path=self.src)
+        _, _, _, _, notes_small = table.export_preview(small, preview=True)
+        self.assertTrue(any("预览结果共 2 行" in n for n in notes_small))
+        # 正常导出仍按全表计算并生成字节
+        out2, data2, _, rows2, _ = table.export_preview(args)
+        self.assertTrue(data2)
+        self.assertEqual(len(rows2), 10)
+
     def test_table_preview(self):
         args = {"operation": "export", "path": self.src, "output": os.path.join(self.dir, "p.xlsx"),
                 "purpose": "导出按月汇总", "group_by": "月份", "agg": {"金额": "sum"}}
-        title, lines = tools._table_preview(args)
+        with mock.patch.object(table, "_xlsx_bytes", side_effect=AssertionError("预览不应序列化全表")):
+            title, lines = tools._table_preview(args)
         self.assertEqual(title, "导出表格")
         self.assertEqual(lines[0], ("meta", "目的：导出按月汇总"))
         self.assertTrue(any("不覆盖原表" in t for _, t in lines))
         self.assertTrue(any("1月" in t for _, t in lines))
+        self.assertTrue(any("确认后按全表计算并写入" in t for _, t in lines))
         dup = dict(args, output=self.src)
         _, lines2 = tools._table_preview(dup)
         self.assertTrue(any("拒绝覆盖" in t for _, t in lines2))

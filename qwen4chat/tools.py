@@ -931,12 +931,15 @@ def _table_preview(args):
     """生成 table(export) 确认框：目的、目标路径、结果规模与前几行预览。"""
     lines = [("meta", _purpose_text(args))]
     try:
-        out, data, headers, rows, notes = table.export_preview(args)
+        out, data, headers, rows, notes = table.export_preview(args, preview=True)
     except table.TableError as e:
         lines.append(("warn", f"⚠ {e}"))
         return "导出表格", lines
     ext = "xlsx" if out.lower().endswith(".xlsx") else "csv"
-    lines.append(("meta", f"新建 {out}（{len(rows)} 行 × {len(headers)} 列，{ext}，{len(data):,} 字节）"))
+    if data:
+        lines.append(("meta", f"新建 {out}（{len(rows)} 行 × {len(headers)} 列，{ext}，{len(data):,} 字节）"))
+    else:
+        lines.append(("meta", f"新建 {out}（{len(headers)} 列，{ext}；确认后按全表计算并写入）"))
     lines.append(("meta", "列：" + "、".join(headers)))
     for row in rows[:table.PREVIEW_ROWS]:
         lines.append(("meta", " | ".join(str(x)[:40] for x in row)))

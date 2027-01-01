@@ -224,6 +224,7 @@
 - `agg` 形如 `{"金额": ["sum", "avg"], "*": "count"}`；`group_by` 有值而 `agg` 未填时默认按分组行数统计。非数值单元格在数值聚合中会被跳过并在结果中注明数量。
 - 导出 `.xlsx` 用纯标准库最小 OOXML 生成器（inlineStr + 数值单元格，单工作表「汇总」），**不依赖 openpyxl**；导出 `.csv` 带 UTF-8 BOM 方便 Excel 打开。只写单元格值，不含样式、公式、合并单元格与多工作表。
 - **安全边界**：`export` 的目标必须尚不存在，已存在直接拒绝并提示换名，绝不覆盖原始表格；确认框第一行显示 `purpose`，非 TTY 默认拒绝。导出最多 20,000 行，单表读取最多 100,000 行 / 200 列。
+- **确认框性能与行数口径**：弹框前只扫描源表前 2,000 行做预览、展示前 5 行结果，且不预生成完整导出文件；确认后才按全表重新计算并写入，框内会提示预览口径。读取时自动裁掉表格末尾的整行空白（Excel 格式化空行、CSV 末尾空行），中间空行保留，避免行数与统计口径虚高。
 - 内置系统提示包含【表格汇总规则】：先 `overview` 再 `query`，用中文说明分组口径与过滤/忽略情况，需留文件时再 `export`。
 
 ### 6.3 确认交互（CC 风格）
@@ -501,7 +502,7 @@ cp ~/tools/qwen4-chat.py.bak-20270101-0220 ~/tools/qwen4-chat.py
 
 ```sh
 cd ~/projects/qwen4-chat
-python3 -m unittest discover -s tests        # 270 项，约 80 秒
+python3 -m unittest discover -s tests        # 274 项，约 80 秒
 python3 -m unittest discover -s tests -p "test_tools.py"   # 只跑某个文件
 ```
 

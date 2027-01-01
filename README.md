@@ -45,7 +45,7 @@
 | 视觉投影 | `mmproj-BF16.gguf`（仅视觉档加载） |
 | 客户端 | Python 3.10+，**仅标准库**，零第三方依赖 |
 | 文档读取 | 优先 PyMuPDF / pdfplumber / pypdf / pdftotext / python-docx / openpyxl / python-pptx；缺库时用内置 `zipfile` + XML 兜底；旧格式走 macOS `textutil` 或 `libreoffice` |
-| 测试 | 标准库 `unittest` + `pty` + `ThreadingHTTPServer` mock SSE + 迷你 VT 模拟器，270 项 |
+| 测试 | 标准库 `unittest` + `pty` + `ThreadingHTTPServer` mock SSE + 迷你 VT 模拟器，274 项 |
 | 平台 | macOS / Linux（Windows 未验证） |
 
 ## 快速开始
@@ -142,7 +142,7 @@ ln -sf "$(pwd)/qwen4-chat.py" ~/tools/qwen4-chat.py
 | `query` | 按条件筛选（`/` `!=` `>` `>=` `<` `<=` `contains` `empty` `not_empty`）+ 按列分组 + `sum/count/avg/min/max` + 排序取前 N 行 | 免确认 |
 | `export` | 把结果另存为**新的** `.xlsx` 或 `.csv`（Excel/WPS/Numbers 可直接打开） | **确认框** |
 
-典型用法：先 `overview` 看表头，再 `query` 做 `filters="地区=北京; 金额>1000"`、`group_by="月份"`、`agg={"金额": "sum"}`；需要留档时用 `export` 指定新文件名。导出只写单元格值，不含样式、公式、合并单元格与多工作表；**目标已存在则拒绝覆盖，原始表格始终不动**。
+典型用法：先 `overview` 看表头，再 `query` 做 `filters="地区=北京; 金额>1000"`、`group_by="月份"`、`agg={"金额": "sum"}`；需要留档时用 `export` 指定新文件名。导出只写单元格值，不含样式、公式、合并单元格与多工作表；**目标已存在则拒绝覆盖，原始表格始终不动**。确认框仅扫描前 2,000 行做有界预览，确认后按全表计算写入；读取时裁掉末尾整行空白，避免行数虚高。
 
 ## 斜杠命令
 
@@ -195,7 +195,7 @@ llm-butler/
 │   ├── commands.py         # 斜杠命令、compact/undo/retry
 │   └── app.py              # 工具循环、CLI 解析、main
 ├── scripts/                # 启动 / 停止 / 统计 / 内存 / Claude Code 桥接
-├── tests/                  # 270 项回归测试
+├── tests/                  # 274 项回归测试
 ├── .github/workflows/      # GitHub Actions：每次推送自动跑全量测试
 ├── qwen4-chat-手册.md      # 详细使用手册
 ├── LICENSE                 # MIT
@@ -231,7 +231,7 @@ llm-butler/
 ## 测试
 
 ```sh
-python3 -m unittest discover -s tests          # 270 项，约 80 秒
+python3 -m unittest discover -s tests          # 274 项，约 80 秒
 python3 -m unittest discover -s tests -p "test_tools.py"
 ```
 
