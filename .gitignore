@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+.DS_Store
+*.bak
+*.bak-*
+*.log
+*.pid
+*.cmd
+qwen4-cache/
+.venv/
+.pytest_cache/

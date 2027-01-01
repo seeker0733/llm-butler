@@ -1,0 +1,140 @@
+#!/bin/zsh
+# qwen4-start.sh — 启动本地 Qwen4-35B-A3B（llama-server）
+# 用法（在 终端 / ghostty / kitty 里运行）：
+#   ~/tools/qwen4-start.sh              文本档（默认）：不加载视觉，省约 1GB 内存
+#   ~/tools/qwen4-start.sh --vision     视觉档：加载 mmproj，多占约 0.9–1GB（32GB 机器仅 64K 稳定）
+# 环境变量：
+#   QWEN4_CTX=98304                  改上下文长度（默认：文本档 98304，视觉档 65536；可用环境变量覆盖）
+# 磁盘 prompt 缓存：$HOME/tools/qwen4-cache，上限 2GB，缓存里是明文提示内容，可随时删
+# 切换档位：先 qwen4-stop.sh 再按需 start（mmproj 不支持热加载）
+set -u
+
+LLAMA_DIR="$HOME/tools/llama.cpp"
+MODEL="$HOME/gguf/Qwen4-35B-A3B-abliterated-UD-IQ4_XS-00001-of-00002.gguf"
+MMPROJ="$HOME/gguf/mmproj-BF16.gguf"
+HOST="127.0.0.1"
+PORT="8080"
+LOG="$HOME/tools/qwen4.log"
+PIDFILE="$HOME/tools/qwen4.pid"
+CMDFILE="$HOME/tools/qwen4.cmd"       # 记录本次启动参数（每行一个），供 qwen4-chat.py /args 查询
+URL="http://$HOST:$PORT"
+CACHE_DIR="$HOME/tools/qwen4-cache"   # 磁盘 prompt 缓存目录（上限 2GB，可随时删除）
+
+VISION=0                               # 默认文本档；--vision 切视觉档（--no-vision/--text 兼容保留）
+for arg in "$@"; do
+  case "$arg" in
+    --vision) VISION=1 ;;
+    --no-vision|--text) VISION=0 ;;
+    -h|--help)
+      echo "用法: $0 [--vision]"
+      echo "  不带参数     文本档（默认，不加载视觉，省约 1GB 内存，默认 96K 上下文）"
+      echo "  --vision     视觉档（加载 mmproj-BF16.gguf，多占约 0.9–1GB，默认 64K 上下文）"
+      echo "  QWEN4_CTX=N  覆盖上下文长度（token）"
+      exit 0 ;;
+    \#*)
+      # 粘贴命令时把行内注释也带进来了：忽略 # 及其后的内容
+      break ;;
+    *)
+      echo "未知参数：$arg（可用：--vision）"
+      exit 2 ;;
+  esac
+done
+
+# 上下文长度：显式 QWEN4_CTX 优先；否则按档位取实测稳定值
+if [ -n "${QWEN4_CTX:-}" ]; then
+  CTX="$QWEN4_CTX"
+elif [ "$VISION" = 1 ]; then
+  CTX=65536       # 视觉档：实测 96K 会 Metal OOM，默认 64K
+else
+  CTX=98304       # 文本档：实测 96K 稳定
+fi
+
+if curl -fsS -m 2 "$URL/health" >/dev/null 2>&1; then
+  cur=$(curl -s -m 2 "$URL/props" | python3 -c "import sys,json; print('视觉档' if (json.load(sys.stdin).get('modalities') or {}).get('vision') else '文本档')" 2>/dev/null)
+  echo "Qwen4 已在运行：$URL（当前：${cur:-未知}）"
+  if [ "$VISION" = 1 ] && [ "$cur" = "文本档" ]; then
+    echo "提示：要切到视觉档，先运行 ~/tools/qwen4-stop.sh 再执行 ~/tools/qwen4-start.sh --vision"
+  elif [ "$VISION" = 0 ] && [ "$cur" = "视觉档" ]; then
+    echo "提示：当前是视觉档；要切到文本档，先运行 ~/tools/qwen4-stop.sh 再执行 ~/tools/qwen4-start.sh"
+  fi
+  exit 0
+fi
+
+if [ ! -x "$LLAMA_DIR/llama-server" ]; then
+  echo "找不到 llama-server：$LLAMA_DIR/llama-server"
+  exit 1
+fi
+if [ ! -f "$MODEL" ]; then
+  echo "找不到模型文件：$MODEL"
+  exit 1
+fi
+if [ "$VISION" = 1 ] && [ ! -f "$MMPROJ" ]; then
+  echo "找不到视觉模块：$MMPROJ"
+  echo "（不下载它也可以用文本档直接启动）"
+  exit 1
+fi
+
+if [ "$VISION" = 1 ]; then
+  echo "正在启动 Qwen4（视觉档：主干 20.5GB + mmproj 0.9GB，需约 40 秒）..."
+else
+  echo "正在启动 Qwen4（文本档：加载约 20.5GB，需约 40 秒）..."
+fi
+
+extra=()
+if [ "$VISION" = 1 ]; then
+  extra+=(--mmproj "$MMPROJ")
+fi
+
+mkdir -p "$CACHE_DIR"
+
+nohup "$LLAMA_DIR/llama-server" \
+  -m "$MODEL" \
+  "${extra[@]}" \
+  --alias qwen4-35b-a3b-abliterated \
+  -ngl 999 -fa on --jinja -np 1 \
+  -ot per_layer_token_embd=CPU \
+  -c "$CTX" -ctk q8_0 -ctv q8_0 \
+  --cache-ram 2048 \
+  --cache-disk "$CACHE_DIR" \
+  --cache-disk-max-size 2048 \
+  --cache-disk-min-tokens 1024 \
+  --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0 \
+  --no-reasoning-preserve \
+  --host "$HOST" --port "$PORT" \
+  >"$LOG" 2>&1 &
+echo $! > "$PIDFILE"
+{
+  printf '%s\n' "$LLAMA_DIR/llama-server"
+  printf '%s\n' -m "$MODEL"
+  if [ "$VISION" = 1 ]; then printf '%s\n' --mmproj "$MMPROJ"; fi
+  printf '%s\n' --alias qwen4-35b-a3b-abliterated \
+    -ngl 999 -fa on --jinja -np 1 \
+    -ot per_layer_token_embd=CPU \
+    -c "$CTX" -ctk q8_0 -ctv q8_0 \
+    --cache-ram 2048 \
+    --cache-disk "$CACHE_DIR" \
+    --cache-disk-max-size 2048 \
+    --cache-disk-min-tokens 1024 \
+    --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0 \
+    --no-reasoning-preserve \
+    --host "$HOST" --port "$PORT"
+} > "$CMDFILE"
+
+for i in {1..150}; do
+  if curl -fsS -m 2 "$URL/health" >/dev/null 2>&1; then
+    echo "启动完成：$URL"
+    if [ "$VISION" = 1 ]; then
+      echo "模式：视觉档（vision=true）"
+    else
+      echo "模式：文本档（不加载视觉）"
+    fi
+    echo "上下文：$CTX tokens | 磁盘缓存：$CACHE_DIR（上限 2GB）"
+    echo "日志：$LOG"
+    exit 0
+  fi
+  sleep 1
+done
+
+echo "启动超时（150 秒），最近日志："
+tail -n 15 "$LOG"
+exit 1

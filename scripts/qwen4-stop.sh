@@ -1,0 +1,43 @@
+#!/bin/zsh
+# qwen4-stop.sh — 停止本地 Qwen4（llama-server）
+# 用法：~/tools/qwen4-stop.sh
+set -u
+
+PIDFILE="$HOME/tools/qwen4.pid"
+PATTERN="llama-server.*Qwen4-35B-A3B-abliterated"
+
+pids=()
+if [ -f "$PIDFILE" ]; then
+  p=$(cat "$PIDFILE" 2>/dev/null)
+  if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then
+    pids+=("$p")
+  fi
+fi
+if [ ${#pids[@]} -eq 0 ]; then
+  for p in $(pgrep -f "$PATTERN" 2>/dev/null); do
+    pids+=("$p")
+  done
+fi
+
+if [ ${#pids[@]} -eq 0 ]; then
+  echo "Qwen4 未在运行"
+  rm -f "$PIDFILE"
+  exit 0
+fi
+
+echo "正在停止 Qwen4（PID: ${pids[@]}）..."
+kill "${pids[@]}" 2>/dev/null
+
+for i in {1..20}; do
+  sleep 0.5
+  if ! pgrep -f "$PATTERN" >/dev/null 2>&1; then
+    echo "已停止"
+    rm -f "$PIDFILE"
+    exit 0
+  fi
+done
+
+echo "进程未退出，强制结束"
+pkill -9 -f "$PATTERN" 2>/dev/null
+rm -f "$PIDFILE"
+echo "已强制停止"
