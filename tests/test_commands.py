@@ -244,7 +244,14 @@ class CompactRetryTest(unittest.TestCase):
 class CliTest(unittest.TestCase):
     def test_parse_cli_defaults(self):
         o = app.parse_cli([])
-        self.assertEqual(o, {"load": None, "thinking": True, "tools": True, "preset": None, "system": None, "model": None})
+        self.assertEqual(o, {"load": None, "thinking": True, "tools": True, "preset": None,
+                             "system": None, "model": None, "bind": None, "endpoint": None})
+
+    def test_parse_cli_bind_and_endpoint(self):
+        o = app.parse_cli(["--bind", "llmbutler://connect?host=10.0.0.1&port=8090&token=abc",
+                           "--endpoint", "local"])
+        self.assertEqual(o["bind"], "llmbutler://connect?host=10.0.0.1&port=8090&token=abc")
+        self.assertEqual(o["endpoint"], "local")
 
     def test_parse_cli_all(self):
         o = app.parse_cli(["--load", "s", "--no-think", "--no-tools", "--preset", "code",

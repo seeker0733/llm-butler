@@ -17,11 +17,12 @@ import urllib.error
 import urllib.request
 import zlib
 from . import docs
+from . import endpoints
 from .app import _dispatch, send, send_images
 from .client import content_images, content_text, est_tokens, history_tokens, stream
 from .config import BASE_SYSTEM, PRESETS, state
 from .media import IMAGE_TOKEN_EST, _parse_img_args
-from .server import cmd_args, vision_enabled
+from .server import base_root, cmd_args, server_ctx, vision_enabled
 from .store import export_md, list_sessions, load_session, save_session
 from .tools import MAX_TOOL_ROUNDS, TOOLS, _brief
 from .ui import _c, _disp_width, dim, err_, note
@@ -121,6 +122,55 @@ def do_retry():
     _dispatch(content)
 
 
+def _probe_alias():
+    """切换实例后从 /props 读取 model_alias；失败返回 None（保留原模型名）。"""
+    try:
+        with urllib.request.urlopen(base_root() + "/props", timeout=2) as r:
+            return json.load(r).get("model_alias") or None
+    except Exception:
+        return None
+
+
+def _cmd_model(arg):
+    """/model 唯一切换入口：参数匹配端点/实例时切换真实实例并重探 ctx/视觉；
+    不匹配任何端点时视为模型名（兼容旧行为）。"""
+    ep = None
+    if arg:
+        try:
+            ep = endpoints.resolve(arg)
+        except ValueError as e:
+            print(f"切换失败：{e}")
+            return
+    if arg and ep:
+        try:
+            ep = endpoints.set_current(arg)
+        except ValueError as e:
+            print(f"切换失败：{e}")
+            return
+        state["n_ctx"] = server_ctx()
+        alias = _probe_alias()
+        if alias:
+            state["model"] = alias
+        v = vision_enabled()
+        vtxt = f" · 视觉{'开' if v else '关'}" if v is not None else ""
+        print(f"实例 → {endpoints.display(ep)} [{ep['key']}] · {ep['base']}")
+        print(f"模型：{state['model']} · ctx {state['n_ctx']:,}{vtxt}")
+        return
+    if arg:
+        state["model"] = arg
+        note(f"模型 → {arg}")
+        return
+    cur = endpoints.current()
+    print(f"实例：{endpoints.display(cur)} [{cur['key']}] · {cur['base']} · 模型：{state['model']}")
+    eps = endpoints.list_all()
+    if len(eps) > 1 or cur["key"] != "local":
+        print("可用端点：")
+        for e in eps:
+            mark = _c("1;32", " ← 当前") if e["key"] == cur["key"] else ""
+            print(f"  · {endpoints.display(e)} [{e['key']}]{mark}")
+    print(dim("切换实例：/model <端点>（用途名 / 实例 ID / host:port）；仅改模型名：/model <模型名>"))
+
+
 def cmd_ctx():
     used = history_tokens()
     n = state["n_ctx"]
@@ -169,6 +219,7 @@ def cmd_docs():
 
 def cmd_help():
     print("""用法：qwen4-chat.py [--load 名字] [--preset 名字] [--no-think] [--no-tools] [--system 文本] [--model 名字]
+                [--endpoint 端点] [--bind 连接串]
 
 命令：
   /new [名字]        新会话（清空历史与摘要）
@@ -188,7 +239,8 @@ def cmd_help():
   /ctx               查看上下文用量（估算）与开关状态
   /args              查看服务端启动参数（PID、启动命令、关键参数、模型信息）
   /think             开 / 关思考
-  /model [名字]      查看 / 切换模型
+  /model [名字]      查看 / 切换实例或模型（匹配端点/实例名时切换真实实例并重探 ctx/视觉；
+                     不匹配时视为模型名，兼容旧行为）
   /export [路径]     导出当前会话为 Markdown（明文）
   /help              显示本帮助
   /exit              退出（当前会话自动保存为 last 或已命名会话）
@@ -259,11 +311,7 @@ def handle_command(line):
     elif cmd == "retry":
         do_retry()
     elif cmd == "model":
-        if arg:
-            state["model"] = arg
-            note(f"模型 → {arg}")
-        else:
-            print(f"模型：{state['model']}")
+        _cmd_model(arg)
     elif cmd == "save":
         print(f"已保存：{save_session(arg or state['session'] or 'last')}")
     elif cmd == "load":

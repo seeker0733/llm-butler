@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""本机直接打开管理页，无需手输管理口令。"""
+"""本机直接打开管理页，无需手输管理口令。
+
+无参数：单实例直开；多实例逐个打开。--name X 打开指定实例。
+"""
 import os
 import sys
 
@@ -12,15 +15,47 @@ from qwen4chat import service  # noqa: E402
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
-    if argv and argv[0] in ("-h", "--help"):
-        print("用法：butler-srv-admin [--print]\n本机直达接入层管理页，免手输口令；--print 仅输出地址。")
-        return 0
-    if "--print" in argv:
-        print(service.admin_url())
-        return 0
-    res = service.open_admin()
-    print(f"管理页：{res['url']}" + ("（已免密打开）" if res["opened"] else "（请手动在浏览器打开）"))
-    return 0
+    name, print_only = None, False
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a in ("-h", "--help"):
+            print("用法：butler-srv-admin [--name 实例] [--print]\n"
+                  "本机直达接入层管理页，免手输口令；多实例用 --name 指定；"
+                  "--print 仅输出地址。")
+            return 0
+        if a == "--name" and i + 1 < len(argv):
+            name = argv[i + 1]
+            i += 1
+        elif a == "--print":
+            print_only = True
+        else:
+            print(f"未知选项：{a}")
+            return 2
+        i += 1
+    try:
+        if name:
+            inst = service.resolve_instance(key=name)
+            targets = [inst]
+        else:
+            targets = service.list_instances()
+    except service.ServiceError as e:
+        print(e)
+        return 1
+
+    rc = 0
+    for k, inst in enumerate(targets):
+        tag = service.instance_display(inst)
+        if len(targets) > 1 and k:
+            print()
+        if len(targets) > 1:
+            print(f"实例 {tag}：")
+        if print_only:
+            print(service.admin_url(inst=inst))
+            continue
+        res = service.open_admin(inst=inst)
+        print(f"管理页：{res['url']}" + ("（已免密打开）" if res["opened"] else "（请手动在浏览器打开）"))
+    return rc
 
 
 if __name__ == "__main__":

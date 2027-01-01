@@ -16,8 +16,10 @@ import unicodedata
 import urllib.error
 import urllib.request
 import zlib
+from . import config
+from . import endpoints
 from .client import _content_blank, build_messages, est_tokens, history_tokens, print_stats, read_file_block, stream
-from .config import BASE, CHAT_DIR, PRESETS, state
+from .config import CHAT_DIR, PRESETS, state
 from .lineedit import read_line
 from .media import MAX_IMAGE_BYTES, _image_part_from_bytes, _load_image_part, read_clipboard_image
 from .server import server_alive, server_ctx, vision_enabled
@@ -155,7 +157,8 @@ def _dispatch(content):
 def parse_cli(argv):
     from .commands import cmd_help  # 延迟导入：commands 依赖本模块的 send/_dispatch
 
-    opts = {"load": None, "thinking": True, "tools": True, "preset": None, "system": None, "model": None}
+    opts = {"load": None, "thinking": True, "tools": True, "preset": None, "system": None,
+            "model": None, "bind": None, "endpoint": None}
     i = 0
     while i < len(argv):
         a = argv[i]
@@ -171,6 +174,12 @@ def parse_cli(argv):
         elif a == "--no-tools":
             opts["tools"] = False
             i += 1
+        elif a == "--bind" and i + 1 < len(argv):
+            opts["bind"] = argv[i + 1]
+            i += 2
+        elif a == "--endpoint" and i + 1 < len(argv):
+            opts["endpoint"] = argv[i + 1]
+            i += 2
         elif a in ("--preset", "--system", "--model") and i + 1 < len(argv):
             opts[a[2:]] = argv[i + 1]
             i += 2
@@ -185,6 +194,20 @@ def main():
 
     opts = parse_cli(sys.argv[1:])
     os.makedirs(CHAT_DIR, exist_ok=True)
+    if opts["bind"]:
+        try:
+            ep = endpoints.add_from_connect(opts["bind"])
+            print(f"已绑定远端实例：{endpoints.display(ep)} [{ep['key']}]（{ep['base']}）")
+        except ValueError as e:
+            print(f"绑定失败：{e}")
+            return
+    elif opts["endpoint"]:
+        try:
+            endpoints.set_current(opts["endpoint"])
+        except ValueError as e:
+            print(f"端点切换失败：{e}（可用：{endpoints.brief()}）")
+            return
+    ep = endpoints.apply_current()
     load_input_history()
     state["n_ctx"] = server_ctx()
     if opts["model"]:
@@ -200,7 +223,7 @@ def main():
             print(f"未知预设：{opts['preset']}（可用：{'、'.join(PRESETS)}）")
             return
         state["system"] = PRESETS[opts["preset"]]
-    print(_c("1;36", "qwen4-chat") + dim(f"  →  {BASE}  ")
+    print(_c("1;36", "qwen4-chat") + dim(f"  →  {config.BASE}  ·  {endpoints.display(ep)}  ")
           + _c("1", state["model"]) + dim(f"  ctx={state['n_ctx']:,}"))
     if not server_alive():
         print(err_("警告：服务未响应，请先运行 ~/tools/qwen4-start.sh（发送时会重试连接）"))

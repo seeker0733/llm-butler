@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""一条命令启动 llm-butler 私有服务（模型 + 接入层，默认含扫码绑定与管理页）。"""
+"""一条命令启动 llm-butler 私有服务（模型 + 接入层，默认含扫码绑定与管理页）。
+
+无参数：启动 servers.json 中全部实例；--name X 只启动指定实例；--add 新增实例。
+"""
 import json
 import os
-import subprocess
 import sys
 import urllib.request
 
@@ -13,64 +15,138 @@ if ROOT not in sys.path:
 from qwen4chat import service  # noqa: E402
 
 HELP = """用法：butler-srv-start [选项]
-一条命令启动模型与私有接入层，首次启动自动生成凭证、连接串和绑定二维码。
+一条命令启动模型与私有接入层；无参数启动全部实例，首次启动自动生成凭证、连接串和绑定二维码。
 
 选项：
-  --vision        以视觉档启动（支持拍照/图片提问；默认文本档，更省内存）
+  --name X        只启动指定实例（按用途名或实例 ID）
+  --add           新增实例（交互式：用途名/模型路径/视觉档，自动分配端口并启动）
+  --vision        以视觉档启动（仅单实例时可用；默认按实例记录）
   --local         仅本机访问（默认优先 Tailscale 私有网络，不可用时自动退回本机）
   --lan           允许局域网访问
   --tailscale     强制使用 Tailscale 私有网络地址
-  --port N        接入层端口（默认 8090）
+  --port N        接入层端口（仅单实例时可用；默认按实例记录）
   -h, --help      显示帮助
 
 其他命令：butler-srv-stop / status / connect / admin
 """
 
 
-def _vision_on():
+def _vision_on(port=8080):
     try:
-        with urllib.request.urlopen("http://127.0.0.1:8080/props", timeout=1.5) as r:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/props", timeout=1.5) as r:
             return bool((json.load(r).get("modalities") or {}).get("vision"))
     except Exception:
         return False
 
 
+def _add_instance():
+    try:
+        name = input("用途名（如：财务、合同看图；回车可跳过）：").strip()[:40]
+        model = input("模型文件路径（GGUF；回车使用 qwen4-start.sh 默认模型）：").strip()
+        vision = input("是否视觉档（可拍照/发图）？[y/N]：").strip().lower() in ("y", "yes")
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return None
+    try:
+        inst = service.add_instance(name=name, model=model, vision=vision)
+    except service.ServiceError as e:
+        print(f"新增实例失败：{e}")
+        return None
+    print(f"已新增实例：{service.instance_display(inst)}（{inst['instance_id']}，"
+          f"接入端口 {inst['gateway_port']}，模型端口 {inst['model_port']}）")
+    return inst
+
+
+def _start_one(inst, net_mode=None, port=None, vision=None, multi=False):
+    """启动单个实例并输出中文结论；返回退出码。"""
+    inst = service.prompt_instance_name(inst=inst)
+    rc = service.start_model(inst=inst, vision=vision)
+    if rc != 0:
+        print(f"模型启动失败（{service.instance_display(inst)}），退出码 {rc}")
+        return rc
+    try:
+        info = service.start_gateway(mode=net_mode, port=port, inst=inst)
+    except (service.ServiceError, ValueError) as e:
+        print(f"启动接入层失败（{service.instance_display(inst)}）：{e}")
+        return 1
+    cfg, access = info["config"], info["access"]
+    mport = int(inst.get("model_port") or 8080)
+    if not inst.get("dir") and not multi:
+        print("llm-butler 私有服务已就绪")
+        print(f"  模型：http://127.0.0.1:{mport}（{'视觉档' if _vision_on(mport) else '文本档'}）")
+        print(f"  接入：{cfg['host']}:{cfg['port']}（{access['network_note']}）")
+        print("  手机绑定：butler-srv-connect（二维码 %s）" % access["qr"])
+        print("  状态：butler-srv-status    管理页：butler-srv-admin")
+        return 0
+    print(f"实例 {service.instance_display(inst)} 已就绪")
+    print(f"  模型：http://127.0.0.1:{mport}（{'视觉档' if _vision_on(mport) else '文本档'}）")
+    print(f"  接入：{cfg['host']}:{cfg['port']}（{access['network_note']}）")
+    hint = inst.get("name") or inst["instance_id"]
+    print(f"  手机绑定：butler-srv-connect --name {hint}（二维码 {access['qr']}）")
+    return 0
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
-    model_args, net_mode, port = [], None, None
+    name, do_add, vision, net_mode, port = None, False, None, None, None
     i = 0
     while i < len(argv):
         a = argv[i]
         if a in ("-h", "--help"):
             print(HELP, end="")
             return 0
-        if a == "--vision":
-            model_args.append(a)
+        if a == "--name" and i + 1 < len(argv):
+            name = argv[i + 1]
+            i += 1
+        elif a == "--add":
+            do_add = True
+        elif a == "--vision":
+            vision = True
         elif a in ("--local", "--lan", "--tailscale"):
             net_mode = a[2:]
         elif a == "--port" and i + 1 < len(argv):
-            port = int(argv[i + 1])
+            try:
+                port = int(argv[i + 1])
+            except ValueError:
+                print(f"--port 需要数字端口：{argv[i + 1]}")
+                return 2
             i += 1
         else:
             print(f"未知选项：{a}（可用 --help 查看）")
             return 2
         i += 1
 
-    rc = subprocess.call([os.path.join(ROOT, "scripts", "qwen4-start.sh")] + model_args)
-    if rc != 0:
-        return rc
+    if do_add:
+        inst = _add_instance()
+        if inst is None:
+            return 1
+        name = inst["instance_id"]
     try:
-        info = service.start_gateway(mode=net_mode, port=port)
-    except (service.ServiceError, ValueError) as e:
-        print(f"启动接入层失败：{e}")
+        targets = [service.resolve_instance(key=name)] if name else service.list_instances()
+    except service.ServiceError as e:
+        print(e)
         return 1
-    cfg, access = info["config"], info["access"]
-    print("llm-butler 私有服务已就绪")
-    print(f"  模型：http://127.0.0.1:8080（{'视觉档' if _vision_on() else '文本档'}）")
-    print(f"  接入：{cfg['host']}:{cfg['port']}（{access['network_note']}）")
-    print(f"  手机绑定：butler-srv-connect（二维码 {access['qr']}）")
-    print(f"  状态：butler-srv-status    管理页：butler-srv-admin")
-    return 0
+    if not targets:
+        print("没有可启动的实例；先运行 butler-srv-start --add 新增实例")
+        return 1
+    if len(targets) > 1 and (port is not None or vision is not None):
+        print("--port / --vision 仅适用于单实例启动（多实例按 servers.json 中各实例记录）")
+        return 2
+
+    multi = len(targets) > 1
+    rc = 0
+    for k, inst in enumerate(targets):
+        if multi:
+            if k:
+                print()
+            print(f"[{k + 1}/{len(targets)}]")
+        r = _start_one(inst, net_mode=net_mode, port=port, vision=vision, multi=multi)
+        if r != 0:
+            rc = r
+    if multi:
+        print()
+        print("全部实例已处理；状态：butler-srv-status")
+    return rc
 
 
 if __name__ == "__main__":

@@ -16,11 +16,12 @@ import unicodedata
 import urllib.error
 import urllib.request
 import zlib
-from .config import ARG_DESC, BASE, state
+from . import config
+from .config import ARG_DESC, state
 
 
 def base_root():
-    b = BASE.rstrip("/")
+    b = config.BASE.rstrip("/")
     return b[:-3] if b.endswith("/v1") else b
 
 

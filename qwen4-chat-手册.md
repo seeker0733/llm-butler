@@ -37,6 +37,8 @@
 | `--no-tools` | 启动时关闭工具调用 |
 | `--system 文本` | 启动时设置系统提示 |
 | `--model 名字` | 启动时指定模型别名 |
+| `--endpoint 端点` | 启动时切换到指定端点/实例（按用途名、实例 ID 或 `host:port`） |
+| `--bind 连接串` | 登记 `llmbutler://connect?…` 直签连接串为远端实例并设为当前（写入 `endpoints.json`，0600；申请码连接串会被拒绝） |
 | `-h` / `--help` | 显示帮助 |
 
 ### 2.2 环境变量
@@ -91,7 +93,7 @@
 | `/ctx` | 查看上下文用量估算与各开关状态 |
 | `/args`（别名 `/info`） | 查看服务端 PID、构建号、模型、上下文、启动命令与关键参数 |
 | `/think` | 开 / 关思考模式 |
-| `/model [名字]` | 查看 / 切换模型别名 |
+| `/model [名字]` | 查看 / 切换实例或模型：匹配端点/实例名时切换真实实例并重探 ctx 与视觉；不匹配时视为模型别名（兼容旧行为） |
 | `/export [路径]` | 导出当前会话为明文 Markdown（默认 `~/.qwen4-chats/<会话名>.md`） |
 | `/help` | 显示帮助 |
 | `/exit`（`/quit`） | 退出并保存会话 |
@@ -395,7 +397,7 @@
   - `review`：严格代码审查员，按 Critical/Important/Minor 列问题并给修复建议
   - `translate`：专业翻译，只输出译文并保持格式
   - `explain`：技术讲师，先一句话定义再给具体例子
-- `/model [名字]` 查看或切换模型别名（切换后影响后续请求，随会话保存）。
+- `/model [名字]` 查看或切换模型别名（切换后影响后续请求，随会话保存）；参数匹配已登记端点/实例（用途名、实例 ID、`host:port`）时改为切换真实实例：更新请求地址与令牌、重探上下文与视觉，并显示实例信息与可用端点列表。会话保存时记录端点，跨端点加载会提示（可 `/model <端点>` 切回）。远端实例经接入层携设备令牌，本机直连免令牌。
 
 ---
 
@@ -515,13 +517,13 @@ cp ~/tools/qwen4-chat.py.bak-20270101-0220 ~/tools/qwen4-chat.py
 
 ### 15.1 仓库与模块
 
-代码在 `~/projects/qwen4-chat`（git 仓库，公开于 GitHub `seeker0733/llm-butler`，MIT 许可；旧名 `qwen4-chat` 自动跳转），`~/tools/` 下的 `qwen4-chat.py`、`qwen4-*.sh` 与 `butler-srv-*` 是指向仓库文件的符号链接。每次推送由 `.github/workflows/tests.yml` 在 macOS 上自动跑全量测试。模块划分见仓库 `README.md` 的“目录结构”：`config`（配置/state）、`ui`（样式/渲染/状态栏）、`store`（会话/历史）、`server`（服务探测/参数）、`client`（流式请求/消息组装）、`media`（图片）、`tools`（工具/确认框/写入安全）、`docs`（文档转文本与工具探测）、`table`（表格概览/筛选分组统计/最小 OOXML 写入）、`gateway`（轻量私有接入层：转发/令牌/通道控制/主机状态/分层日志）、`service`（产品化 `butler-srv-*` 编排）、`qr`（零依赖二维码 PNG）、`lineedit`（行编辑器）、`commands`（斜杠命令）、`app`（主流程）。`app` 与 `commands` 互相引用，用函数内延迟导入避免循环依赖。
+代码在 `~/projects/qwen4-chat`（git 仓库，公开于 GitHub `seeker0733/llm-butler`，MIT 许可；旧名 `qwen4-chat` 自动跳转），`~/tools/` 下的 `qwen4-chat.py`、`qwen4-*.sh` 与 `butler-srv-*` 是指向仓库文件的符号链接。每次推送由 `.github/workflows/tests.yml` 在 macOS 上自动跑全量测试。模块划分见仓库 `README.md` 的“目录结构”：`config`（配置/state）、`ui`（样式/渲染/状态栏）、`store`（会话/历史）、`server`（服务探测/参数）、`client`（流式请求/消息组装）、`endpoints`（CLI 多端点注册表：本机直连 + 远端实例，`endpoints.json` 0600）、`media`（图片）、`tools`（工具/确认框/写入安全）、`docs`（文档转文本与工具探测）、`table`（表格概览/筛选分组统计/最小 OOXML 写入）、`gateway`（轻量私有接入层：转发/令牌/通道控制/主机状态/分层日志）、`service`（产品化 `butler-srv-*` 编排）、`qr`（零依赖二维码 PNG）、`lineedit`（行编辑器）、`commands`（斜杠命令）、`app`（主流程）。`app` 与 `commands` 互相引用，用函数内延迟导入避免循环依赖。
 
 ### 15.2 运行回归测试
 
 ```sh
 cd ~/projects/qwen4-chat
-python3 -m unittest discover -s tests        # 303 项，约 90 秒
+python3 -m unittest discover -s tests        # 316 项，约 100 秒
 python3 -m unittest discover -s tests -p "test_tools.py"   # 只跑某个文件
 ```
 
@@ -537,6 +539,7 @@ python3 -m unittest discover -s tests -p "test_tools.py"   # 只跑某个文件
 | `test_qr.py` | 二维码定位/时序/格式结构、PNG 生成、版本 1–9 真实解码（有 OpenCV 时）、容量与中文 UTF-8 |
 | `test_service.py` | 自动配置与 0600 凭证、网络自动探测、沙箱变量剥离、真实接入层起停、中文状态与指标、本机免密管理页、扫码与新增设备令牌 |
 | `test_approval.py` | 申请码一次性与过期清理、pending 业务请求 403、owner 批准与设备 nonce 一次性领取、管理员角色与 owner 边界、模型宕机时控制面仍可用、`butler-srv-connect` 审批辅助 |
+| `test_multinode.py` | 旧部署零迁移（默认实例 `dir=""`、端口沿用）、实例按用途名/ID 解析与歧义报错、新增实例自动分配端口与隔离目录、用途名持久化、`status_all` 主机级总览与单实例展开、命名引导（已命名跳过/非交互不阻塞）、CLI 多端点（local 动态跟随 BASE、直签连接串登记与 0600、申请码串拒绝、歧义、切换/移除回退 local）、会话端点绑定与跨端点加载提示 |
 | `test_table.py` | CSV/TSV/XLSX 读取（共享字符串、内联字符串、多表、缺 `r` 属性、GBK/BOM、错误）、overview、筛选/分组/聚合/排序/截断、导出 `.xlsx` 与 `.csv`、拒绝覆盖、`docs.extract` 回读、`table` 工具按需确认与确认框预览 |
 | `test_write_safety.py` | 备份与保留份数、权限保留、原子写、语法检查与回滚、自改检测、diff 预览、确认框布局 |
 | `test_commands.py` | 各斜杠命令、`/compact` `/undo` `/retry`、CLI 解析 |
@@ -552,11 +555,11 @@ python3 -m unittest discover -s tests -p "test_tools.py"   # 只跑某个文件
 面向日常使用与交付，用户只需记住五条命令，不需要理解令牌、口令、`QWEN4_GATEWAY_*` 变量：
 
 ```sh
-~/tools/butler-srv-start [--vision] [--local|--lan|--tailscale] [--port N]
-~/tools/butler-srv-status [--details]
-~/tools/butler-srv-connect [--request "备注"] [--pending] [--approve ID | --reject ID] [--new-device "备注"] [--open]
-~/tools/butler-srv-admin [--print]
-~/tools/butler-srv-stop
+~/tools/butler-srv-start [--name 实例] [--add] [--vision] [--local|--lan|--tailscale] [--port N]
+~/tools/butler-srv-status [--name 实例] [--details]
+~/tools/butler-srv-connect [--name 实例] [--request "备注"] [--pending] [--approve ID | --reject ID] [--new-device "备注"] [--open]
+~/tools/butler-srv-admin [--name 实例] [--print]
+~/tools/butler-srv-stop [--name 实例]
 ```
 
 - `start` 默认同时启动模型与接入层；首次运行自动生成 `~/.qwen4-chats/gateway.json`（仅摘要）、`gateway-access.txt`（0600，含连接串与管理口令）、`connect.png`（App 扫码二维码）。网络默认优先 Tailscale 私有网络，探测不到则退回 `127.0.0.1`，绝不默认公网暴露；监听非本机地址时另开 `127.0.0.1` 回环监听，保证本机管理不受外部网络状态影响。
@@ -565,6 +568,7 @@ python3 -m unittest discover -s tests -p "test_tools.py"   # 只跑某个文件
 - 控制面与业务面故障域隔离：`/v1/status` 与 `/admin/*` 不占模型槽位、不排队，模型未就绪或卡死时仍可查看中文状态、审批设备与踢人。
 - `admin` 在本机默认浏览器打开 `http://127.0.0.1:<port>/admin`，由回环专用接口 `/admin/local-token` 自动填入管理口令；该接口对非本机请求返回 403，口令不出现在 URL 中。
 - `stop` 一起停止接入层与模型；单独起停模型仍可用 `qwen4-start.sh` / `qwen4-stop.sh` 作排障手段。
+- **多实例（P2-0）**：实例清单在 `~/.qwen4-chats/servers.json`，主机身份在 `host.json`（`host_id` 稳定、`host_name` 可读）。`start` 无参数启动全部实例、`--name X` 只启动单个（按用途名或实例 ID）、`--add` 交互新增（用途名/模型路径/视觉档，自动分配空闲端口并隔离到 `instances/<id>/`）；实例尚无用途名时启动会引导一次（非交互环境不阻塞）。`status` 无参数给主机级总览（每实例一行中文结论），`--name X --details` 展开单实例。`stop` 无参数停全部。`connect` 多实例无参数逐个列出连接串，审批类操作（`--request/--pending/--approve/--reject`）需 `--name` 指定实例。旧部署零迁移：已有 `gateway.json` 的目录自动生成默认实例记录（`dir=""`），凭证与已绑定设备不受影响。
 - 同族辅助命令：`butler-srv-stat`（最近请求速度/token 统计）、`butler-srv-mem`（内存/swap 速览）、`butler-srv-cc`（用本地模型启动 Claude Code）；旧名 `qwen4-stat.sh` 等软链仍指向新文件，不影响老习惯。聊天主程序保持 `qwen4-chat.py` 不变。
 
 ### 15.4 配套脚本的参数化

@@ -17,7 +17,8 @@ import urllib.error
 import urllib.request
 import zlib
 from . import docs
-from .config import BASE, BASE_SYSTEM, SUMMARY_PREFIX, state
+from . import endpoints
+from .config import BASE_SYSTEM, SUMMARY_PREFIX, state
 from .media import IMAGE_PART_TYPES, IMAGE_TOKEN_EST
 from .server import base_root
 from .tools import tool_schemas
@@ -135,10 +136,12 @@ def stream(messages, thinking, status=True, quiet=False, tools=False):
         body["chat_template_kwargs"] = {"enable_thinking": False}
     if tools:
         body["tools"] = tool_schemas()
+    base, token = endpoints.request_target()
     req = urllib.request.Request(
-        BASE.rstrip("/") + "/chat/completions",
+        base.rstrip("/") + "/chat/completions",
         data=json.dumps(body).encode(),
-        headers={"Content-Type": "application/json", "Authorization": "Bearer local"},
+        headers={"Content-Type": "application/json",
+                 "Authorization": f"Bearer {token}" if token else "Bearer local"},
     )
     content, reasoning = [], []
     tool_calls_acc = {}

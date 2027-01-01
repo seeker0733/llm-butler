@@ -16,6 +16,7 @@ import unicodedata
 import urllib.error
 import urllib.request
 import zlib
+from . import endpoints
 from .client import content_text
 from .config import CHAT_DIR, SUMMARY_PREFIX, state
 
@@ -160,6 +161,7 @@ def save_session(name=None):
     data = {
         "name": name,
         "model": state["model"],
+        "endpoint": endpoints.current_key(),
         "system": state["system"],
         "summary": state.get("summary", ""),
         "thinking": state["thinking"],
@@ -202,6 +204,15 @@ def load_session(name):
     state["tools"] = d.get("tools", True)
     state["tool_allow"] = set()
     state["retry_content"] = None
+    bound = d.get("endpoint") or ""
+    if bound and bound != endpoints.current_key():
+        try:
+            ep = endpoints.resolve(bound)
+            tag = endpoints.display(ep) if ep else bound
+        except ValueError:
+            tag = bound
+        print(f"提示：该会话原在端点「{tag}」下使用，当前端点为「{endpoints.display(endpoints.current())}」；"
+              f"如需继续原上下文可 /model {bound} 切回。")
     extra = "，含历史摘要" if summary else ""
     print(f"已加载会话「{state['session']}」：{len(state['history'])} 条消息{extra}")
 
@@ -215,7 +226,9 @@ def list_sessions():
     for fn in files:
         try:
             d = _read_session_file(os.path.join(CHAT_DIR, fn))
-            print(f"  {fn[:-5]:<24} {len(d.get('messages', [])):>3} 条  {d.get('updated', '')}")
+            ep = d.get("endpoint") or ""
+            tag = f"  [{ep}]" if ep and ep != "local" else ""
+            print(f"  {fn[:-5]:<24} {len(d.get('messages', [])):>3} 条  {d.get('updated', '')}{tag}")
         except Exception:
             print(f"  {fn[:-5]}  (读取失败)")
 

@@ -18,7 +18,11 @@ import urllib.request
 import zlib
 
 
-BASE = os.environ.get("QWEN4_URL", "http://127.0.0.1:8080/v1")
+DEFAULT_BASE = os.environ.get("QWEN4_URL", "http://127.0.0.1:8080/v1")
+
+# 运行时可被 endpoints.set_current() 切换为远端实例地址；
+# 引用方一律经 config.BASE 动态读取，不要 from .config import BASE（会在导入期固化）。
+BASE = DEFAULT_BASE
 
 
 MODEL = os.environ.get("QWEN4_MODEL", "qwen4-35b-a3b-abliterated")
@@ -113,7 +117,7 @@ COMMAND_DESC = {
     "ctx": "查看上下文用量与开关状态",
     "args": "查看服务端启动参数",
     "think": "开 / 关思考",
-    "model": "查看 / 切换模型",
+    "model": "查看 / 切换实例或模型",
     "export": "导出会话为 Markdown",
     "undo": "撤销最近一轮",
     "retry": "重发上一条提问",

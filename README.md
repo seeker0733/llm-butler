@@ -26,11 +26,11 @@
 
 | 工具 | 作用 |
 |---|---|
-| `scripts/butler-srv-start` | **用户主入口**：一条命令启动模型 + 私有接入层，自动生成凭证、连接串与手机扫码二维码 |
-| `scripts/butler-srv-stop` | **用户主入口**：一条命令同时停止接入层与模型 |
-| `scripts/butler-srv-status` | 中文状态结论第一层；`--details` 展开技术指标 |
-| `scripts/butler-srv-connect` | 显示扫码连接串与二维码；`--new-device` 为新增设备生成独立令牌 |
-| `scripts/butler-srv-admin` | 本机免手输口令直达管理页 |
+| `scripts/butler-srv-start` | **用户主入口**：一条命令启动模型 + 私有接入层；无参数启动全部实例，`--name X` 指定单个，`--add` 新增实例 |
+| `scripts/butler-srv-stop` | **用户主入口**：一条命令同时停止接入层与模型；无参数停全部实例，`--name X` 停单个 |
+| `scripts/butler-srv-status` | 中文状态结论第一层：无参数给主机级总览（每实例一行），`--name X` 展开单实例，`--details` 展开技术指标 |
+| `scripts/butler-srv-connect` | 显示扫码连接串与二维码；多实例用 `--name X` 指定；`--new-device` 为新增设备生成独立令牌 |
+| `scripts/butler-srv-admin` | 本机免手输口令直达管理页；多实例用 `--name X` 指定 |
 | `qwen4-chat.py` | 终端聊天 / 轻量 agent 客户端（本仓库主程序） |
 | `scripts/qwen4-start.sh` | 仅启动本地 llama-server（排障/单独启停用）。默认文本档 96K 上下文；`--vision` 加载视觉投影 |
 | `scripts/qwen4-stop.sh` | 停止 llama-server（先看 PID 文件，再按进程名兜底；同时清理接入层） |
@@ -51,7 +51,7 @@
 | 视觉投影 | `mmproj-BF16.gguf`（仅视觉档加载） |
 | 客户端 | Python 3.10+，**仅标准库**，零第三方依赖 |
 | 文档读取 | 优先 PyMuPDF / pdfplumber / pypdf / pdftotext / python-docx / openpyxl / python-pptx；缺库时用内置 `zipfile` + XML 兜底；旧格式走 macOS `textutil` 或 `libreoffice` |
-| 测试 | 标准库 `unittest` + `pty` + `ThreadingHTTPServer` mock SSE + 迷你 VT 模拟器，303 项 |
+| 测试 | 标准库 `unittest` + `pty` + `ThreadingHTTPServer` mock SSE + 迷你 VT 模拟器，316 项 |
 | 平台 | macOS / Linux（Windows 未验证） |
 
 ## 快速开始
@@ -71,6 +71,9 @@ cd llm-butler
 # 3. 本机启动聊天客户端
 ./qwen4-chat.py
 ./qwen4-chat.py --preset code --load last
+# 远端实例（把 butler-srv-connect 输出的直签连接串登记为本机可用端点）
+./qwen4-chat.py --bind "llmbutler://connect?host=…&port=…&token=…"
+# 会话内 /model 切换真实实例（按用途名 / 实例 ID / host:port），重探 ctx 与视觉
 
 # 4. 查看状态 / 管理页 / 停止服务
 ./scripts/butler-srv-status
@@ -173,18 +176,22 @@ ln -sf "$(pwd)/qwen4-chat.py" ~/tools/qwen4-chat.py
 最终用户只需要记住 `butler-srv-*` 五条命令，不需要填写令牌、口令或大写环境变量：
 
 ```sh
-~/tools/butler-srv-start                    # 启动模型 + 接入层（默认含接入层）
-~/tools/butler-srv-start --vision           # 视觉档
+~/tools/butler-srv-start                    # 启动模型 + 接入层（默认含接入层；多实例时启动全部实例）
+~/tools/butler-srv-start --vision           # 视觉档（单实例）
+~/tools/butler-srv-start --name 财务         # 只启动指定实例
+~/tools/butler-srv-start --add              # 新增实例（交互式：用途名/模型/视觉档，自动分配端口）
 ~/tools/butler-srv-start --local            # 仅本机（默认优先 Tailscale，不可用时自动退回本机）
-~/tools/butler-srv-status                   # 中文结论第一层
-~/tools/butler-srv-status --details         # 展开技术指标
-~/tools/butler-srv-connect                  # 本机初始连接串 + 二维码路径
-~/tools/butler-srv-connect --request "我的手机"  # 生成 10 分钟一次性申请二维码（推荐）
-~/tools/butler-srv-connect --pending        # 查看待批准设备
+~/tools/butler-srv-status                   # 主机级总览：每个实例一行中文结论
+~/tools/butler-srv-status --name 财务 --details  # 展开单实例 + 技术指标
+~/tools/butler-srv-connect                  # 本机初始连接串 + 二维码路径（多实例逐个列出）
+~/tools/butler-srv-connect --name 财务 --request "我的手机"  # 生成 10 分钟一次性申请二维码（推荐）
+~/tools/butler-srv-connect --pending        # 查看待批准设备（多实例需 --name 指定）
 ~/tools/butler-srv-connect --approve <ID>   # 批准绑定申请（--reject 拒绝）
-~/tools/butler-srv-admin                    # 本机免密直达管理页
-~/tools/butler-srv-stop                     # 一起停止
+~/tools/butler-srv-admin                    # 本机免密直达管理页（多实例逐个打开）
+~/tools/butler-srv-stop                     # 一起停止（无参数停全部实例）
 ```
+
+**多主机、多实例（P2-0）**：每台主机有稳定 `host_id` 与可读 `host_name`（`host.json`）；实例是运行与管理单元（llama-server 进程 + 接入层 + 凭证），清单在 `servers.json`，用途名（如「财务」「合同看图」）由用户显式设置，同一模型可起多个实例。旧部署零迁移：已有 `gateway.json` 的目录自动生成默认实例记录（`dir=""`），凭证与已绑定设备不受影响。新实例用 `instances/<instance_id>/` 隔离状态目录并自动分配端口。
 
 首次启动自动完成：探测网络（Tailscale → 本机，绝不默认公网暴露）、生成独立设备令牌与管理口令、写入 `~/.qwen4-chats/gateway.json`（仅 SHA-256 摘要）与 `gateway-access.txt`（0600）、生成 `connect.png` 二维码（零第三方依赖）。非本机监听时还会附加 `127.0.0.1` 回环监听，保证 Tailscale 断开时本机管理页与本机访问仍可用。
 
@@ -242,13 +249,14 @@ llm-butler/
 │   ├── docs.py             # 文档转文本、多级兜底、环境体检
 │   ├── table.py            # 表格概览/筛选分组统计、最小 OOXML 写入
 │   ├── gateway.py          # 轻量私有接入层：转发/令牌/通道控制/主机状态/分层日志
-│   ├── service.py          # 产品化 butler-srv-* 编排：自动配置/凭证/网络探测/扫码/状态
+│   ├── service.py          # 产品化 butler-srv-* 编排：自动配置/凭证/网络探测/扫码/状态/多实例
+│   ├── endpoints.py        # CLI 多端点注册表：本机直连 + 远端实例（endpoints.json，0600）
 │   ├── qr.py               # 零第三方依赖二维码生成（PNG，供 App 扫码绑定）
 │   ├── lineedit.py         # 行编辑器（菜单、补全、历史、多行、kitty 协议）
 │   ├── commands.py         # 斜杠命令、compact/undo/retry
 │   └── app.py              # 工具循环、CLI 解析、main
 ├── scripts/                # butler-srv-* 用户命令 + qwen4-* 兼容/排障脚本
-├── tests/                  # 303 项回归测试
+├── tests/                  # 316 项回归测试
 ├── .github/workflows/      # GitHub Actions：每次推送自动跑全量测试
 ├── qwen4-chat-手册.md      # 详细使用手册
 ├── LICENSE                 # MIT
@@ -287,7 +295,7 @@ llm-butler/
 ## 测试
 
 ```sh
-python3 -m unittest discover -s tests          # 303 项，约 90 秒
+python3 -m unittest discover -s tests          # 316 项，约 100 秒
 python3 -m unittest discover -s tests -p "test_tools.py"
 ```
 
