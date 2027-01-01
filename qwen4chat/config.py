@@ -1,0 +1,115 @@
+"""配置常量与全局状态（环境变量、预设、命令表、会话 state）。"""
+import base64
+import json
+import os
+import re
+import select
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import termios
+import textwrap
+import time
+import unicodedata
+import urllib.error
+import urllib.request
+import zlib
+
+
+BASE = os.environ.get("QWEN4_URL", "http://127.0.0.1:8080/v1")
+
+
+MODEL = os.environ.get("QWEN4_MODEL", "qwen4-35b-a3b-abliterated")
+
+
+CHAT_DIR = os.environ.get("QWEN4_CHAT_DIR") or os.path.join(os.path.expanduser("~"), ".qwen4-chats")
+
+
+PRESETS = {
+    "code": "你是资深软件工程师。回答用中文，先给结论再解释；代码完整可运行，注明关键假设。",
+    "review": "你是严格的代码审查员。按严重程度（Critical/Important/Minor）列出问题，每条给出修复建议；没有问题时明确说没有。",
+    "translate": "你是专业翻译。只输出译文，不解释、不添加前后缀；保持原文格式。",
+    "explain": "你是技术讲师。用简洁中文解释概念，先一句话定义，再给一个具体例子。",
+}
+
+
+COMMANDS = ("new", "save", "load", "list", "system", "preset", "file", "img", "tools", "paste",
+            "compact", "ctx", "args", "think", "model", "export", "undo", "retry", "help", "exit")
+
+
+SUMMARY_PREFIX = "[此前对话摘要]\n"
+
+
+state = {
+    "history": [],        # [{"role": "user"|"assistant", "content": str}]
+    "summary": "",        # /compact 生成的历史摘要（拼进 system 层，不占 user/assistant 交替位）
+    "system": "",         # 系统提示
+    "thinking": True,
+    "session": None,      # 当前会话名
+    "model": MODEL,
+    "n_ctx": 98304,
+    "retry_content": None,  # 最近一条未成功写入历史的用户输入，供 /retry 重发
+    "tools": True,          # 是否启用工具/函数调用（/tools on|off）
+    "tool_allow": set(),    # 本会话内选择"总是允许"的工具名（不持久化）
+}
+
+
+ARG_COMMANDS = ("system", "preset", "file", "img", "save", "load", "export", "model", "tools")
+
+
+COMMAND_DESC = {
+    "new": "新会话（清空历史与摘要）",
+    "save": "保存当前会话",
+    "load": "加载会话（不带名字则列出）",
+    "list": "列出已保存的会话",
+    "system": "查看 / 设置系统提示（clear 清除）",
+    "preset": "应用系统提示预设（code/review/translate/explain）",
+    "file": "把文件内容加入对话并提问",
+    "img": "发送图片提问（无参数读取剪贴板）",
+    "tools": "查看 / 开关工具调用",
+    "paste": "多行粘贴输入（单独一行 .end 结束）",
+    "compact": "把历史压缩成摘要",
+    "ctx": "查看上下文用量与开关状态",
+    "args": "查看服务端启动参数",
+    "think": "开 / 关思考",
+    "model": "查看 / 切换模型",
+    "export": "导出会话为 Markdown",
+    "undo": "撤销最近一轮",
+    "retry": "重发上一条提问",
+    "help": "显示帮助",
+    "exit": "退出",
+}
+
+
+ARG_DESC = {
+    "-m": "模型文件", "--model": "模型文件",
+    "--alias": "模型别名",
+    "-c": "上下文长度", "--ctx-size": "上下文长度",
+    "-ngl": "GPU 层数", "--n-gpu-layers": "GPU 层数",
+    "-fa": "Flash Attention", "--flash-attn": "Flash Attention",
+    "-np": "并行槽位", "--parallel": "并行槽位",
+    "-ot": "张量卸载规则", "--override-tensor": "张量卸载规则",
+    "-ctk": "K 缓存类型", "--cache-type-k": "K 缓存类型",
+    "-ctv": "V 缓存类型", "--cache-type-v": "V 缓存类型",
+    "--cache-ram": "内存 prompt 缓存上限(MB)",
+    "--cache-disk": "磁盘 prompt 缓存目录",
+    "--cache-disk-max-size": "磁盘缓存上限(MB)",
+    "--cache-disk-min-tokens": "磁盘缓存最小 token",
+    "--temp": "温度", "--top-p": "top-p", "--top-k": "top-k", "--min-p": "min-p",
+    "--no-reasoning-preserve": "不保留思考内容",
+    "--jinja": "使用 Jinja 模板",
+    "--host": "监听地址", "--port": "端口",
+    "-t": "线程数", "--threads": "线程数",
+    "-b": "批大小", "--batch-size": "批大小",
+    "-ub": "微批大小", "--ubatch-size": "微批大小",
+    "--mmproj": "视觉投影文件", "--no-mmproj": "禁用视觉投影",
+    "--no-mmproj-offload": "视觉投影不卸载到 GPU",
+    "-s": "随机种子", "--seed": "随机种子",
+    "--repeat-penalty": "重复惩罚", "--presence-penalty": "存在惩罚",
+    "--frequency-penalty": "频率惩罚", "--repeat-last-n": "重复惩罚窗口",
+    "-n": "最大生成 token", "--n-predict": "最大生成 token",
+    "--reasoning-budget": "思考预算",
+    "--log-file": "日志文件", "--log-verbosity": "日志级别",
+}

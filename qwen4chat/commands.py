@@ -1,0 +1,290 @@
+"""斜杠命令：/compact /undo /retry /ctx /args /help 等。"""
+import base64
+import json
+import os
+import re
+import select
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import termios
+import textwrap
+import time
+import unicodedata
+import urllib.error
+import urllib.request
+import zlib
+from .app import _dispatch, send, send_images
+from .client import content_images, content_text, est_tokens, history_tokens, stream
+from .config import PRESETS, state
+from .media import IMAGE_TOKEN_EST, _parse_img_args
+from .server import cmd_args, vision_enabled
+from .store import export_md, list_sessions, load_session, save_session
+from .tools import MAX_TOOL_ROUNDS, TOOLS, _brief
+from .ui import _c, dim, err_, note
+
+
+def _build_transcript(items, cap):
+    out = []
+    for who, text in items:
+        if len(text) > cap:
+            text = text[:cap] + "…（截断）"
+        out.append(f"{who}: {text}")
+    return "\n\n".join(out)
+
+
+def _transcript_entry(m):
+    role = m.get("role")
+    if role == "tool":
+        return ("工具结果", content_text(m.get("content")))
+    text = content_text(m.get("content"))
+    tcs = m.get("tool_calls") or []
+    if tcs:
+        parts = []
+        for tc in tcs:
+            fn = tc.get("function") or {}
+            parts.append(f"{fn.get('name', '?')}({_brief(fn.get('arguments', ''), 200)})")
+        text = ((text + "\n") if text.strip() else "") + "[调用工具] " + "; ".join(parts)
+    return ("用户" if role == "user" else "助手", text)
+
+
+def compact():
+    if len(state["history"]) < 2:
+        print(dim("(历史太短，无需压缩)"))
+        return
+    n_msgs = len(state["history"])
+    items = [_transcript_entry(m) for m in state["history"]]
+    head = ("已有摘要：\n" + state["summary"] + "\n\n") if state.get("summary") else ""
+    instr = ("请把以下对话压缩成简洁摘要，保留关键事实、决定、待办和未解决的问题，"
+             "用中文分条列出，不要遗漏重要结论：\n\n")
+    budget = max(2000, int(state["n_ctx"] * 0.7))
+    cap = 4000
+    while True:
+        transcript = head + _build_transcript(items, cap)
+        if est_tokens(instr + transcript) <= budget or cap <= 200:
+            break
+        cap = max(200, cap * 3 // 4)
+    # 仍超预算：丢最旧的消息，保最新的
+    while items and est_tokens(instr + head + _build_transcript(items, cap)) > budget:
+        items.pop(0)
+    prompt = instr + head + _build_transcript(items, cap)
+    print(dim(f"(正在压缩历史：{n_msgs} 条 → 摘要…)"))
+    summary, _, info = stream([{"role": "user", "content": prompt}], False, status=False, quiet=True)
+    if info.get("error"):
+        print(err_(f"压缩失败：{info['error']}，历史未变"))
+        return
+    if info.get("aborted"):
+        print(dim("(压缩已中断，历史未变)"))
+        return
+    if not summary.strip():
+        print(dim("(压缩失败，历史未变)"))
+        return
+    state["summary"] = summary.strip()
+    state["history"] = []
+    state["retry_content"] = None
+    note(f"已压缩为摘要（{len(state['summary'])} 字，原 {n_msgs} 条消息已归档进摘要）")
+    save_session(state["session"] or "last")
+
+
+def do_undo():
+    removed = 0
+    while state["history"] and state["history"][-1]["role"] != "user":
+        state["history"].pop()
+        removed += 1
+    if state["history"]:
+        state["history"].pop()
+        removed += 1
+    state["retry_content"] = None
+    if not removed:
+        print(dim("(没有可撤销的消息)"))
+        return
+    note(f"已撤销 {removed} 条消息，剩余 {len(state['history'])} 条")
+    save_session(state["session"] or "last")
+
+
+def do_retry():
+    content = state.pop("retry_content", None)
+    if content is None:
+        if state["history"] and state["history"][-1]["role"] == "user":
+            content = state["history"].pop()["content"]
+        elif len(state["history"]) >= 2 and state["history"][-1]["role"] == "assistant" \
+                and state["history"][-2]["role"] == "user":
+            state["history"].pop()
+            content = state["history"].pop()["content"]
+    if content is None:
+        print(dim("(没有可重试的消息)"))
+        return
+    print(dim("(重试上一条…)"))
+    _dispatch(content)
+
+
+def cmd_ctx():
+    used = history_tokens()
+    n = state["n_ctx"]
+    pct = used / n * 100 if n else 0
+    v = vision_enabled()
+    vtxt = "开" if v else ("关" if v is False else "未知")
+    imgs = sum(content_images(m["content"]) for m in state["history"])
+    color = "1;32" if pct < 60 else ("1;33" if pct < 85 else "1;31")
+    fill = min(10, int(pct // 10))
+    bar = "█" * fill + "░" * (10 - fill)
+    print(f"上下文：{_c(color, bar)} {pct:.1f}% · 约 {used:,} / {n:,} tokens · 剩余约 {max(n - used, 0):,}")
+    print(f"消息数：{len(state['history'])} · 历史摘要：{'有' if state.get('summary') else '无'} · "
+          f"系统提示：{'有' if state['system'] else '无'} · "
+          f"思考：{'开' if state['thinking'] else '关'} · 视觉：{vtxt} · "
+          f"工具：{'开' if state.get('tools', True) else '关'} · 模型：{state['model']}")
+    if imgs:
+        print(f"图片：{imgs} 张（按每张 {IMAGE_TOKEN_EST:,} tokens 估算，实际以服务端 usage 为准）")
+    if pct >= 80:
+        print("提示：接近上限，建议 /compact 压缩历史或 /new 开新会话。")
+
+
+def cmd_help():
+    print("""用法：qwen4-chat.py [--load 名字] [--preset 名字] [--no-think] [--no-tools] [--system 文本] [--model 名字]
+
+命令：
+  /new [名字]        新会话（清空历史与摘要）
+  /save [名字]       保存当前会话到 ~/.qwen4-chats/<名字>.json（Q4C1 非明文格式）
+  /load [名字]       加载会话（不带名字则列出）
+  /list              列出已保存的会话
+  /system [文本]     查看 / 设置系统提示（/system clear 清除）
+  /preset [名字]     应用系统提示预设：code / review / translate / explain
+  /file <路径> [问题] 把文件内容加入对话并提问（路径含空格用引号；按上下文自动截断）
+  /img [路径…] [问题] 发送图片提问（需视觉档）；不带参数或 --clip 读取剪贴板图片
+  /tools [on|off]    查看 / 开关工具调用（read_file、list_dir、search_text、fetch_url、write_file、run_command）
+  /paste             多行粘贴输入，单独一行 .end 结束并发送
+  /compact           把当前历史压缩成摘要（摘要进 system 层，省上下文）
+  /undo              撤销最近一轮（用户提问 + 助手回复）
+  /retry             重发上一条提问（请求失败或中断后也可用）
+  /ctx               查看上下文用量（估算）与开关状态
+  /args              查看服务端启动参数（PID、启动命令、关键参数、模型信息）
+  /think             开 / 关思考
+  /model [名字]      查看 / 切换模型
+  /export [路径]     导出当前会话为 Markdown（明文）
+  /help              显示本帮助
+  /exit              退出（当前会话自动保存为 last 或已命名会话）
+交互：输入 / 即时弹出命令菜单（继续输入按前缀过滤，↑↓ 选择菜单项，回车执行/填入参数）；
+      Tab 补全命令/预设/会话名/路径；Ctrl+C 中断当前回复（不退出）；Ctrl+D 退出；
+      上下键翻历史输入（菜单未打开时）；支持括号粘贴多行。
+多行输入：Enter 提交；Shift+Enter / Alt(Option)+Enter / Ctrl+J 换行。行编辑器启动时自动启用
+      kitty 键盘协议（flag 1），Ghostty/kitty/WezTerm/iTerm2/Warp 等会把 Shift+Enter 报为独立序列；
+      不支持该协议的终端（如 Terminal.app）可用 Ctrl+J、Option+Enter 或行尾 \\ + Enter 续行。
+工具：模型可自动调用 read_file / list_dir / search_text / fetch_url（免确认）与
+      write_file / run_command（执行前需 y 确认，a 为本会话总是允许）；/tools off 可关闭。
+环境变量：QWEN4_URL / QWEN4_MODEL / QWEN4_CHAT_DIR / QWEN4_INPUT_HIST=1（加密保存输入历史）。""")
+
+
+def handle_command(line):
+    parts = line[1:].split(None, 1)
+    cmd = parts[0] if parts else ""
+    arg = parts[1].strip() if len(parts) > 1 else ""
+    if cmd in ("exit", "quit"):
+        return "exit"
+    if cmd in ("help", "h", "?"):
+        cmd_help()
+    elif cmd == "new":
+        state["history"].clear()
+        state["summary"] = ""
+        state["retry_content"] = None
+        state["session"] = arg or None
+        note(f"新会话{'「' + arg + '」' if arg else ''}")
+    elif cmd == "think":
+        state["thinking"] = not state["thinking"]
+        note(f"思考 {'开' if state['thinking'] else '关'}")
+    elif cmd == "system":
+        if not arg:
+            print("系统提示：" + (state["system"] or "(空)"))
+        elif arg == "clear":
+            state["system"] = ""
+            note("已清除系统提示")
+        else:
+            state["system"] = arg
+            note("已设置系统提示")
+    elif cmd == "preset":
+        if not arg or arg not in PRESETS:
+            print("预设：" + "、".join(PRESETS) + "（用法：/preset code）")
+        else:
+            state["system"] = PRESETS[arg]
+            note(f"已应用预设 {arg}")
+    elif cmd == "ctx":
+        cmd_ctx()
+    elif cmd in ("args", "info"):
+        cmd_args()
+    elif cmd == "compact":
+        compact()
+    elif cmd == "undo":
+        do_undo()
+    elif cmd == "retry":
+        do_retry()
+    elif cmd == "model":
+        if arg:
+            state["model"] = arg
+            note(f"模型 → {arg}")
+        else:
+            print(f"模型：{state['model']}")
+    elif cmd == "save":
+        print(f"已保存：{save_session(arg or state['session'] or 'last')}")
+    elif cmd == "load":
+        if not arg:
+            list_sessions()
+        else:
+            load_session(arg)
+    elif cmd == "list":
+        list_sessions()
+    elif cmd == "export":
+        export_md(state["session"] or "last", arg or None)
+    elif cmd == "file":
+        if not arg:
+            print("用法：/file <路径> [问题]")
+        else:
+            path, q = arg, ""
+            if not os.path.exists(os.path.expanduser(arg)):
+                bits = arg.rsplit(None, 1)
+                if len(bits) == 2 and os.path.exists(os.path.expanduser(bits[0])):
+                    path, q = bits[0], bits[1]
+                else:
+                    try:
+                        sp = shlex.split(arg)
+                    except ValueError:
+                        sp = []
+                    if sp and os.path.exists(os.path.expanduser(sp[0])):
+                        path, q = sp[0], " ".join(sp[1:])
+            send(q, files=[path])
+    elif cmd in ("img", "image"):
+        paths, q, clip, err = _parse_img_args(arg)
+        if err:
+            print(err)
+        else:
+            send_images(paths, q, clipboard=clip)
+    elif cmd == "tools":
+        if arg in ("on", "off"):
+            state["tools"] = arg == "on"
+            note(f"工具调用 {'开' if state['tools'] else '关'}")
+        elif arg:
+            print("用法：/tools [on|off]")
+        else:
+            print(f"工具调用：{'开' if state.get('tools', True) else '关'}"
+                  f" · 最多自动调用 {MAX_TOOL_ROUNDS} 轮")
+            for name, spec in TOOLS.items():
+                mark = "需确认" if spec.get("confirm") else "免确认"
+                print(f"  {name:<12} {spec.get('label', '')}（{mark}）")
+    elif cmd == "paste":
+        print(dim("(粘贴多行内容，单独一行 .end 结束并发送)"))
+        lines = []
+        while True:
+            try:
+                ln = input("…> ")
+            except (EOFError, KeyboardInterrupt):
+                print()
+                break
+            if ln.strip() == ".end":
+                break
+            lines.append(ln)
+        text = "\n".join(lines)
+        if text.strip():
+            send(text)
+    else:
+        print(err_(f"未知命令：/{cmd}（/help 查看命令）"))
+    return "handled"
