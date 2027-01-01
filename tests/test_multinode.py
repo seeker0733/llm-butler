@@ -1,13 +1,36 @@
-"""P2-0 多实例与 CLI 多端点测试：迁移兼容、实例解析、状态总览、端点注册与会话绑定。"""
+"""P2-0 多实例与 CLI 多端点测试：迁移兼容、实例解析、状态总览、端点注册、会话绑定与协议身份块。"""
 import io
 import json
 import os
+import socket
 import tempfile
+import threading
 import unittest
+import urllib.request
+from http.server import ThreadingHTTPServer
 from unittest import mock
 
 from helpers import cleanup, fresh_env, set_base
-from qwen4chat import config, endpoints, service, store
+from qwen4chat import config, endpoints, gateway, service, store
+
+
+def free_port():
+    s = socket.socket()
+    try:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+    finally:
+        s.close()
+
+
+def _get(url, token=None):
+    h = {"Authorization": "Bearer " + token} if token else {}
+    req = urllib.request.Request(url, headers=h)
+    try:
+        with urllib.request.urlopen(req, timeout=3) as r:
+            return r.status, json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read())
 
 
 def _old_deployment(d, port=8090, upstream="http://127.0.0.1:8080"):
@@ -183,6 +206,114 @@ class EndpointsTest(unittest.TestCase):
         with mock.patch("sys.stdout", buf):
             store.load_session("t-ep")
         self.assertNotIn("提示", buf.getvalue())
+
+
+class ProtocolIdentityTest(unittest.TestCase):
+    """协议身份块：/v1/status、/admin/status、/v1/me 携带 host/instance/protocol_version。"""
+
+    def _httpd(self, gw):
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0),
+                                    lambda *a, **k: gateway.Handler(*a, gateway=gw, **k))
+        t = threading.Thread(target=httpd.serve_forever, daemon=True)
+        t.start()
+        self.addCleanup(httpd.shutdown)
+        self.addCleanup(httpd.server_close)
+        return f"http://127.0.0.1:{httpd.server_address[1]}"
+
+    def _gw(self, d, **kw):
+        ident = {"host_id": "h-1", "host_name": "mbp", "instance_id": "i-9",
+                 "name": "财务", "model": "qwen4-35b"}
+        return gateway.Gateway("127.0.0.1", 0, "http://127.0.0.1:9",
+                               token=kw.get("token", "dev"),
+                               admin_token_hash=gateway._hash("adm"),
+                               state_path=os.path.join(d, "t.json"),
+                               log_path=os.path.join(d, "g.log"),
+                               identity=kw.get("identity", ident))
+
+    def test_me_and_status_carry_identity(self):
+        d = fresh_env()
+        try:
+            gw = self._gw(d)
+            base = self._httpd(gw)
+            code, body = _get(base + "/v1/me", "dev")
+            self.assertEqual(code, 200)
+            self.assertEqual(body["role"], "device")
+            self.assertEqual(body["instance_id"], "i-9")
+            self.assertEqual(body["name"], "财务")
+            self.assertEqual(body["protocol_version"], gateway.PROTOCOL_VERSION)
+            code, body = _get(base + "/v1/status", "dev")
+            self.assertEqual(code, 200)
+            self.assertEqual((body["host_id"], body["host_name"]), ("h-1", "mbp"))
+            self.assertIn("protocol_version", body)
+        finally:
+            cleanup(d)
+
+    def test_pending_can_query_me_but_not_business(self):
+        d = fresh_env()
+        try:
+            gw = self._gw(d)
+            tid, code = gw.store.add("申请中", status="pending")
+            base = self._httpd(gw)
+            c, body = _get(base + "/v1/me", code)
+            self.assertEqual(c, 200)
+            self.assertEqual((body["role"], body["status"]), ("pending", "pending"))
+            self.assertEqual(body["instance_id"], "i-9")
+            c, _ = _get(base + "/v1/status", code)
+            self.assertEqual(c, 403)   # pending 业务/状态面仍被拦截
+        finally:
+            cleanup(d)
+
+    def test_admin_status_and_log_tags(self):
+        d = fresh_env()
+        try:
+            gw = self._gw(d)
+            base = self._httpd(gw)
+            c, body = _get(base + "/admin/status", "adm")
+            self.assertEqual(c, 200)
+            self.assertEqual(body["instance_id"], "i-9")
+            self.assertEqual(body["protocol_version"], gateway.PROTOCOL_VERSION)
+            gw.logger.log("test_event")
+            rec = json.loads(open(os.path.join(d, "g.log"), encoding="utf-8").readlines()[-1])
+            self.assertEqual((rec["host_id"], rec["instance_id"]), ("h-1", "i-9"))
+        finally:
+            cleanup(d)
+
+    def test_service_start_injects_identity(self):
+        """起一个非默认实例的接入层，验证 env 注入的身份块端到端生效。"""
+        from test_gateway import Upstream
+        d = tempfile.mkdtemp(prefix="q4ident-")
+        up = Upstream()
+        try:
+            _old_deployment(d, port=8090)
+            i2 = service.add_instance(d=d, name="合同看图")
+            inst = service.resolve_instance(d=d, key=i2["instance_id"])
+            port = free_port()
+            pm = mock.patch.object(gateway, "_host_memory",
+                                   return_value={"total_gb": 32.0, "free_pct": 50.0})
+            pm.start()
+            self.addCleanup(pm.stop)
+            # /health 转发上游：先把实例 upstream 指向 mock 服务再启动
+            cfg, acc = service.ensure_config(d=d, inst=inst)
+            cfg["upstream"] = up.url
+            service._save_json(service._config_path(d, inst), cfg)
+            try:
+                info = service.start_gateway(d=d, mode="local", port=port, inst=inst)
+                acc = info["access"]
+                c, body = _get(f"http://127.0.0.1:{port}/v1/status", acc["device_token"])
+                self.assertEqual(c, 200)
+                self.assertEqual(body["instance_id"], i2["instance_id"])
+                self.assertEqual(body["name"], "合同看图")
+                host = service.ensure_host(d)
+                self.assertEqual(body["host_id"], host["host_id"])
+                self.assertEqual(body["protocol_version"], gateway.PROTOCOL_VERSION)
+                c, me = _get(f"http://127.0.0.1:{port}/v1/me", acc["device_token"])
+                self.assertEqual(c, 200)
+                self.assertEqual(me["role"], "device")
+            finally:
+                service.stop_gateway(d=d)
+        finally:
+            up.close()
+            cleanup(d)
 
 
 if __name__ == "__main__":

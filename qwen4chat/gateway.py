@@ -29,6 +29,7 @@ MAX_PROXY_BODY = 4 * 1024 * 1024
 LOG_MAX_BYTES = 2 * 1024 * 1024
 DIAG_TTL = 900                  # L1 诊断默认 15 分钟后自动关闭
 PENDING_TTL = 600               # 绑定申请码默认 10 分钟有效，一次性
+PROTOCOL_VERSION = 1            # 接入协议版本：新增字段向后兼容，破坏性变更须提升
 FORWARD_PATHS = ("/v1/chat/completions", "/v1/models", "/props", "/health")
 _TG_RE = re.compile(r"n_gen =\s*(\d+), tg =\s*([\d.]+) t/s")
 
@@ -238,12 +239,13 @@ class TokenStore:
 class GatewayLogger:
     """分层日志：L0 摘要常驻；L1 诊断限时；L2 正文永不默认开启。"""
 
-    def __init__(self, path, debug_path=None):
+    def __init__(self, path, debug_path=None, tags=None):
         self.path = os.path.expanduser(path)
         self.debug_path = os.path.expanduser(debug_path or (self.path + ".debug"))
         self.lock = threading.Lock()
         self.diag_until = 0.0
         self.debug_until = 0.0
+        self.tags = {k: v for k, v in (tags or {}).items() if v}
 
     def _write(self, path, record):
         parent = os.path.dirname(path)
@@ -265,6 +267,7 @@ class GatewayLogger:
         if level == "L1" and _now() > self.diag_until:
             return
         rec = {"ts": _iso(), "level": level, "event": event}
+        rec.update(self.tags)   # L0 日志关联主机与实例，多实例时可区分归属
         rec.update({k: v for k, v in fields.items() if v is not None})
         self._write(self.path, rec)
 
@@ -571,7 +574,7 @@ class Gateway:
                  token=None, admin_token=None, state_path="~/.qwen4-chats/gateway-tokens.json",
                  log_path="~/.qwen4-chats/gateway.log", debug_path=None,
                  max_concurrent=1, max_queue=4, queue_timeout=120.0, upstream_key="local",
-                 admin_token_hash=None, allow_local_admin=True):
+                 admin_token_hash=None, allow_local_admin=True, identity=None):
         self.host = host
         self.port = int(port)
         self.upstream = upstream.rstrip("/")
@@ -586,10 +589,17 @@ class Gateway:
             self.admin_token = secrets.token_urlsafe(24)
             self.admin_hash = _hash(self.admin_token)
         self.allow_local_admin = allow_local_admin
+        self.identity = {"host_id": "", "host_name": "", "instance_id": "",
+                         "name": "", "model": ""}
+        for k, v in (identity or {}).items():
+            if k in self.identity and v:
+                self.identity[k] = str(v)
         self.store = TokenStore(state_path)
         self.grants = {}   # tid -> (nonce_hash, 正式令牌)，仅内存、批准后供设备一次性领取
         self.bootstrap_id = self.store.ensure_bootstrap(token, "初始设备") if token else None
-        self.logger = GatewayLogger(log_path, debug_path)
+        self.logger = GatewayLogger(
+            log_path, debug_path,
+            tags={k: self.identity[k] for k in ("host_id", "instance_id")})
         self.manager = ActiveManager(max_concurrent, max_queue, queue_timeout)
         self.upstream_key = upstream_key
         self.log_path = os.path.expanduser(log_path)
@@ -597,6 +607,21 @@ class Gateway:
 
     def status(self):
         return host_status(self.upstream, self.manager, self.log_path, self.cache_dir)
+
+    def identity_payload(self):
+        """身份块：随 /v1/status、/admin/status、/v1/me 返回，供 App 分组与展示。"""
+        d = dict(self.identity)
+        d["protocol_version"] = PROTOCOL_VERSION
+        return d
+
+    def me(self, auth):
+        """设备查询自身角色与所在实例；pending 设备也可用（审批轮询依赖）。"""
+        tid = auth.get("id", "")
+        with self.store.lock:
+            it = self.store.items.get(tid) or {}
+        return {"id": tid, "label": auth.get("label", ""), "role": auth.get("role"),
+                "status": auth.get("status"), "platform": it.get("platform", ""),
+                **self.identity_payload()}
 
     def connect_string(self, token=None):
         host = urllib.parse.quote(str(self.host), safe="")
@@ -792,16 +817,22 @@ class Handler(BaseHTTPRequestHandler):
         a = self._auth()
         if not a:
             return self._json(401, {"error": "令牌无效或已禁用"})
+        if path == "/v1/me":
+            # 设备查询自身角色/状态与所在实例；pending 设备放行（审批轮询依赖）
+            return self._json(200, self.gw.me(a))
         if self._pending_denied(a):
             return
         if path == "/v1/status":
             st = self.gw.status()
             return self._json(200, {"summary": st["summary"], "details": st["details"],
-                                    "queue_position": st["queue"][0]["position"] if st["queue"] else 0})
+                                    "queue_position": st["queue"][0]["position"] if st["queue"] else 0,
+                                    **self.gw.identity_payload()})
         if path == "/admin/status":
             if not self._is_admin(a):
                 return self._json(403, {"error": "需要管理口令"})
-            return self._json(200, self.gw.status())
+            st = self.gw.status()
+            st.update(self.gw.identity_payload())
+            return self._json(200, st)
         if path == "/admin/users":
             if not self._is_admin(a):
                 return self._json(403, {"error": "需要管理口令"})
@@ -1025,6 +1056,13 @@ def main(argv=None):
     upstream = os.environ.get("QWEN4_GATEWAY_UPSTREAM", DEFAULT_UPSTREAM)
     token = os.environ.get("QWEN4_GATEWAY_TOKEN") or None
     admin = os.environ.get("QWEN4_GATEWAY_ADMIN") or None
+    identity = {
+        "host_id": os.environ.get("QWEN4_GATEWAY_HOST_ID", ""),
+        "host_name": os.environ.get("QWEN4_GATEWAY_HOST_NAME", ""),
+        "instance_id": os.environ.get("QWEN4_GATEWAY_INSTANCE_ID", ""),
+        "name": os.environ.get("QWEN4_GATEWAY_INSTANCE_NAME", ""),
+        "model": os.environ.get("QWEN4_GATEWAY_MODEL", ""),
+    }
 
     if cmd == "clear-debug-logs":
         GatewayLogger(log).clear_debug()
@@ -1055,7 +1093,8 @@ def main(argv=None):
         gw = Gateway(host, port, upstream, token, admin, state, log,
                      max_concurrent=int(os.environ.get("QWEN4_GATEWAY_CONCURRENT", "1")),
                      max_queue=int(os.environ.get("QWEN4_GATEWAY_QUEUE", "4")),
-                     queue_timeout=float(os.environ.get("QWEN4_GATEWAY_QUEUE_TIMEOUT", "120")))
+                     queue_timeout=float(os.environ.get("QWEN4_GATEWAY_QUEUE_TIMEOUT", "120")),
+                     identity=identity)
         if token:
             print(f"接入地址：http://{host}:{port}  初始设备连接串（仅显示一次）：{gw.connect_string(token)}")
         else:

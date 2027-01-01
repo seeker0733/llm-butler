@@ -412,6 +412,7 @@ def start_gateway(d=None, mode=None, port=None, inst=None):
     idir = _instance_dir(d, inst)
     log_file = os.path.join(idir, LOG_NAME)
     env = _daemon_env()
+    host = ensure_host(d)
     env.update({
         "QWEN4_GATEWAY_HOST": cfg["host"],
         "QWEN4_GATEWAY_PORT": str(p),
@@ -420,6 +421,12 @@ def start_gateway(d=None, mode=None, port=None, inst=None):
         "QWEN4_GATEWAY_ADMIN": access["admin_token"],
         "QWEN4_GATEWAY_STATE": os.path.join(idir, TOKENS_NAME),
         "QWEN4_GATEWAY_LOG": log_file,
+        # 身份块：随 /v1/status、/v1/me、/admin/status 返回，并写进 L0 日志
+        "QWEN4_GATEWAY_HOST_ID": host.get("host_id", ""),
+        "QWEN4_GATEWAY_HOST_NAME": host.get("host_name", ""),
+        "QWEN4_GATEWAY_INSTANCE_ID": str(inst.get("instance_id") or ""),
+        "QWEN4_GATEWAY_INSTANCE_NAME": str(inst.get("name") or ""),
+        "QWEN4_GATEWAY_MODEL": str(inst.get("model") or ""),
     })
     with open(os.devnull, "rb") as devnull, open(log_file, "ab") as log:
         proc = subprocess.Popen([sys.executable, entry, "serve"], env=env,

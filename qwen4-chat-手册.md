@@ -523,7 +523,7 @@ cp ~/tools/qwen4-chat.py.bak-20270101-0220 ~/tools/qwen4-chat.py
 
 ```sh
 cd ~/projects/qwen4-chat
-python3 -m unittest discover -s tests        # 316 项，约 100 秒
+python3 -m unittest discover -s tests        # 320 项，约 100 秒
 python3 -m unittest discover -s tests -p "test_tools.py"   # 只跑某个文件
 ```
 
@@ -539,7 +539,7 @@ python3 -m unittest discover -s tests -p "test_tools.py"   # 只跑某个文件
 | `test_qr.py` | 二维码定位/时序/格式结构、PNG 生成、版本 1–9 真实解码（有 OpenCV 时）、容量与中文 UTF-8 |
 | `test_service.py` | 自动配置与 0600 凭证、网络自动探测、沙箱变量剥离、真实接入层起停、中文状态与指标、本机免密管理页、扫码与新增设备令牌 |
 | `test_approval.py` | 申请码一次性与过期清理、pending 业务请求 403、owner 批准与设备 nonce 一次性领取、管理员角色与 owner 边界、模型宕机时控制面仍可用、`butler-srv-connect` 审批辅助 |
-| `test_multinode.py` | 旧部署零迁移（默认实例 `dir=""`、端口沿用）、实例按用途名/ID 解析与歧义报错、新增实例自动分配端口与隔离目录、用途名持久化、`status_all` 主机级总览与单实例展开、命名引导（已命名跳过/非交互不阻塞）、CLI 多端点（local 动态跟随 BASE、直签连接串登记与 0600、申请码串拒绝、歧义、切换/移除回退 local）、会话端点绑定与跨端点加载提示 |
+| `test_multinode.py` | 旧部署零迁移（默认实例 `dir=""`、端口沿用）、实例按用途名/ID 解析与歧义报错、新增实例自动分配端口与隔离目录、用途名持久化、`status_all` 主机级总览与单实例展开、命名引导（已命名跳过/非交互不阻塞）、CLI 多端点（local 动态跟随 BASE、直签连接串登记与 0600、申请码串拒绝、歧义、切换/移除回退 local）、会话端点绑定与跨端点加载提示、协议身份块（`/v1/me` 与 `/v1/status`、`/admin/status` 携带 host/instance/protocol_version、pending 可查自身角色不可用业务面、L0 日志关联 host_id+instance_id、实例接入层端到端身份注入） |
 | `test_table.py` | CSV/TSV/XLSX 读取（共享字符串、内联字符串、多表、缺 `r` 属性、GBK/BOM、错误）、overview、筛选/分组/聚合/排序/截断、导出 `.xlsx` 与 `.csv`、拒绝覆盖、`docs.extract` 回读、`table` 工具按需确认与确认框预览 |
 | `test_write_safety.py` | 备份与保留份数、权限保留、原子写、语法检查与回滚、自改检测、diff 预览、确认框布局 |
 | `test_commands.py` | 各斜杠命令、`/compact` `/undo` `/retry`、CLI 解析 |
