@@ -19,7 +19,7 @@
 本地模型的短板通常不在"能不能答"，而在三件事：
 
 - **能聊**：流式输出、思考过程、Markdown 渲染、上下文压缩、会话加密存储、图片输入；
-- **能动手**：8 个工具覆盖读文档、改代码、跑命令，单轮最多自动调用 8 轮，干完会自己收尾；
+- **能动手**：9 个工具覆盖读文档、汇总表格、改代码、跑命令，单轮最多自动调用 8 轮，干完会自己收尾；
 - **有护栏**：写文件有 diff 预览、自动备份、语法检查和失败回滚；跑命令先亮出目的和完整命令；信息不足时模型会给你 2–4 个选项让你选，而不是自说自话。
 
 ## 整套工具
@@ -45,7 +45,7 @@
 | 视觉投影 | `mmproj-BF16.gguf`（仅视觉档加载） |
 | 客户端 | Python 3.10+，**仅标准库**，零第三方依赖 |
 | 文档读取 | 优先 PyMuPDF / pdfplumber / pypdf / pdftotext / python-docx / openpyxl / python-pptx；缺库时用内置 `zipfile` + XML 兜底；旧格式走 macOS `textutil` 或 `libreoffice` |
-| 测试 | 标准库 `unittest` + `pty` + `ThreadingHTTPServer` mock SSE + 迷你 VT 模拟器，241 项 |
+| 测试 | 标准库 `unittest` + `pty` + `ThreadingHTTPServer` mock SSE + 迷你 VT 模拟器，270 项 |
 | 平台 | macOS / Linux（Windows 未验证） |
 
 ## 快速开始
@@ -108,7 +108,7 @@ ln -sf "$(pwd)/qwen4-chat.py" ~/tools/qwen4-chat.py
 
 几个值得知道的交互细节：
 
-- **先请示再动手**：`run_command` / `write_file` 的确认框第一行永远是"目的"；没写目的会标"（未说明）"。
+- **先请示再动手**：`run_command` / `write_file` / `table(export)` 的确认框第一行永远是"目的"；没写目的会标"（未说明）"。
 - **长命令提醒**：命令超过 200 字符或含 3 个以上子命令时黄色警告，建议拆成小步。
 - **长输出提醒**：工具输出超过 2000 字符时提示模型先提炼成中文结论，不要原样粘贴给你。
 - **安装类命令警告**：命中 `pip` / `brew` / `npm` / `conda` 等 `install` 时额外标黄。
@@ -132,6 +132,18 @@ ln -sf "$(pwd)/qwen4-chat.py" ~/tools/qwen4-chat.py
 
 完全缺少工具时，返回的错误里直接带当前解释器对应的安装命令；模型会告诉你缺什么，经你同意后在确认框里执行安装并重试。随时可以用 `/docs` 体检，`/file` 也能直接读文档。
 
+## 表格汇总
+
+`table` 专门处理「汇总某列」「按某字段统计」「导出汇总表」，支持 `.csv` / `.tsv` / `.xlsx`（`.xlsx` 读优先 `openpyxl`，缺库用内置 zip/XML 兜底；**写 `.xlsx` 用纯标准库最小 OOXML 生成器，零依赖**）：
+
+| 操作 | 做什么 | 确认 |
+|---|---|---|
+| `overview` | 工作表、行列数、表头、前 5 行、每列空值/唯一值概况 | 免确认 |
+| `query` | 按条件筛选（`/` `!=` `>` `>=` `<` `<=` `contains` `empty` `not_empty`）+ 按列分组 + `sum/count/avg/min/max` + 排序取前 N 行 | 免确认 |
+| `export` | 把结果另存为**新的** `.xlsx` 或 `.csv`（Excel/WPS/Numbers 可直接打开） | **确认框** |
+
+典型用法：先 `overview` 看表头，再 `query` 做 `filters="地区=北京; 金额>1000"`、`group_by="月份"`、`agg={"金额": "sum"}`；需要留档时用 `export` 指定新文件名。导出只写单元格值，不含样式、公式、合并单元格与多工作表；**目标已存在则拒绝覆盖，原始表格始终不动**。
+
 ## 斜杠命令
 
 | 命令 | 说明 |
@@ -151,6 +163,7 @@ ln -sf "$(pwd)/qwen4-chat.py" ~/tools/qwen4-chat.py
 |---|---|---|
 | `read_file` | 免确认 | 带行号返回文本；可指定起止行与最大字符数；遇到文档提示改用 `read_document` |
 | `read_document` | 免确认 | 文档转文本；可指定 `pages` / `sheets` / `slides` / `max_chars` |
+| `table` | 按需确认 | `overview` / `query` 只读免确认；`export` 导出新 `.xlsx`/`.csv` 弹确认框，显示目的、目标路径与前几行预览，拒绝覆盖已有文件 |
 | `list_dir` | 免确认 | 目录在前、文件在后，默认隐藏点文件 |
 | `search_text` | 免确认 | 子串或正则，返回 `文件:行号: 内容`，跳过缓存与二进制 |
 | `fetch_url` | 免确认 | 仅 http/https，15 秒超时 |
@@ -175,13 +188,14 @@ llm-butler/
 │   ├── server.py           # /props /health 探测、/args 启动参数
 │   ├── client.py           # 流式请求、错误装饰、token 估算、消息组装
 │   ├── media.py            # 图片路径/剪贴板读取、image_url 编码
-│   ├── tools.py            # 8 个工具、确认框、备份/原子写/语法检查/回滚
+│   ├── tools.py            # 9 个工具、确认框、备份/原子写/语法检查/回滚
 │   ├── docs.py             # 文档转文本、多级兜底、环境体检
+│   ├── table.py            # 表格概览/筛选分组统计、最小 OOXML 写入
 │   ├── lineedit.py         # 行编辑器（菜单、补全、历史、多行、kitty 协议）
 │   ├── commands.py         # 斜杠命令、compact/undo/retry
 │   └── app.py              # 工具循环、CLI 解析、main
 ├── scripts/                # 启动 / 停止 / 统计 / 内存 / Claude Code 桥接
-├── tests/                  # 241 项回归测试
+├── tests/                  # 270 项回归测试
 ├── .github/workflows/      # GitHub Actions：每次推送自动跑全量测试
 ├── qwen4-chat-手册.md      # 详细使用手册
 ├── LICENSE                 # MIT
@@ -217,7 +231,7 @@ llm-butler/
 ## 测试
 
 ```sh
-python3 -m unittest discover -s tests          # 241 项，约 75 秒
+python3 -m unittest discover -s tests          # 270 项，约 80 秒
 python3 -m unittest discover -s tests -p "test_tools.py"
 ```
 
@@ -229,7 +243,7 @@ python3 -m unittest discover -s tests -p "test_tools.py"
 
 - **不内置 skill / plugin 框架**：本地模型资源紧张，框架越重越抢资源；只做具体的小工具。
 - **不追求全功能**：覆盖本地模型日常使用的 50–60% 核心场景即可，交互友好优先。
-- **工具少而硬**：8 个工具都带明确边界和确认策略，模型不容易"自由发挥"。
+- **工具少而硬**：9 个工具都带明确边界和确认策略，模型不容易"自由发挥"。
 - **缺依赖先说明**：不偷偷装包，缺什么、装什么、为什么，都让你确认。
 
 ## 已知限制

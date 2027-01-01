@@ -180,7 +180,7 @@ def cmd_help():
   /file <路径> [问题] 把文件内容加入对话并提问（路径含空格用引号；文本与 PDF/Word/Excel/PPT 均可）
   /img [路径…] [问题] 发送图片提问（需视觉档）；不带参数或 --clip 读取剪贴板图片
   /docs              检查文档读取工具（PDF/Word/Excel/PPT）并给出安装建议
-  /tools [on|off]    查看 / 开关工具调用（read_file、read_document、list_dir、search_text、fetch_url、ask_user、write_file、run_command）
+  /tools [on|off]    查看 / 开关工具调用（read_file、read_document、table、list_dir、search_text、fetch_url、ask_user、write_file、run_command）
   /paste             多行粘贴输入，单独一行 .end 结束并发送
   /compact           把当前历史压缩成摘要（摘要进 system 层，省上下文）
   /undo              撤销最近一轮（用户提问 + 助手回复）
@@ -198,8 +198,8 @@ def cmd_help():
 多行输入：Enter 提交；Shift+Enter / Alt(Option)+Enter / Ctrl+J 换行。行编辑器启动时自动启用
       kitty 键盘协议（flag 1），Ghostty/kitty/WezTerm/iTerm2/Warp 等会把 Shift+Enter 报为独立序列；
       不支持该协议的终端（如 Terminal.app）可用 Ctrl+J、Option+Enter 或行尾 \\ + Enter 续行。
-工具：模型可自动调用 read_file / read_document / list_dir / search_text / fetch_url / ask_user（免确认）与
-      write_file / run_command（执行前弹出确认框：1 允许本次 / 2 本会话总是允许 / 3 拒绝并说明原因；
+工具：模型可自动调用 read_file / read_document / table(overview·query) / list_dir / search_text / fetch_url /
+      ask_user（免确认）与 table(export) / write_file / run_command（执行前弹出确认框：1 允许本次 / 2 本会话总是允许 / 3 拒绝并说明原因；
       ↑↓ 或数字键选择、Enter 确认、Esc 取消，也可按 y/a/n 直选）。确认框第一行显示模型填写的
       purpose（目的）；write_file 写入前显示着色 unified diff，原文件自动备份到
       ~/.qwen4-chats/backups/（每目标保留 20 份），写入后做语法检查（.py/.sh/.bash/.zsh/.json/.toml），
@@ -208,6 +208,7 @@ def cmd_help():
       ask_user 用于向用户提 2-4 个选项的选择题；/tools off 可关闭。
 文档：read_document 把 PDF/Word/Excel/PPT 等转成文本：优先专用库，缺库用内置 zip/XML 兜底，
       再缺就返回带安装命令的错误（模型告知你，经同意后用 run_command 安装并重试）；/docs 体检。
+表格：table 对 .csv/.tsv/.xlsx 做概览、筛选分组汇总与导出新 .xlsx/.csv（只写新文件，不覆盖原表）。
 环境变量：QWEN4_URL / QWEN4_MODEL / QWEN4_CHAT_DIR / QWEN4_INPUT_HIST=1（加密保存输入历史）。""")
 
 
@@ -306,7 +307,8 @@ def handle_command(line):
             print(f"工具调用：{'开' if state.get('tools', True) else '关'}"
                   f" · 最多自动调用 {MAX_TOOL_ROUNDS} 轮")
             for name, spec in TOOLS.items():
-                mark = "需确认" if spec.get("confirm") else "免确认"
+                cf = spec.get("confirm")
+                mark = "按需确认" if callable(cf) else ("需确认" if cf else "免确认")
                 print(f"  {name:<13} {spec.get('label', '')}（{mark}）")
     elif cmd == "paste":
         print(dim("(粘贴多行内容，单独一行 .end 结束并发送)"))

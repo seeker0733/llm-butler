@@ -1,6 +1,6 @@
 # llm-butler 使用手册
 
-> 适用版本：llm-butler 0.2.0（GitHub `seeker0733/llm-butler`，本地仓库 `~/projects/qwen4-chat`，`~/tools/` 下为符号链接；约 4300 行、11 个模块，零第三方依赖）
+> 适用版本：llm-butler 0.2.0（GitHub `seeker0733/llm-butler`，本地仓库 `~/projects/qwen4-chat`，`~/tools/` 下为符号链接；约 4900 行、12 个模块，零第三方依赖）
 > 对接服务：本地 llama.cpp `llama-server`（默认 `http://127.0.0.1:8080/v1`）
 > 关于名字：项目 2027-01-01 由 `qwen4-chat` 改名为 `llm-butler`；命令前缀 `qwen4-*`、包名 `qwen4chat`、环境变量 `QWEN4_*`、会话目录 `~/.qwen4-chats` 保持不变。
 
@@ -14,7 +14,7 @@
 - 上下文用量查看与摘要压缩
 - 会话保存 / 恢复 / 列表 / 导出（Q4C1 非明文格式）
 - 文件上下文、图片输入（路径或剪贴板，需视觉档）
-- 工具 / 函数调用（模型可调用本地文件、搜索、网页、写文件、执行命令；CC 风格确认框；写入前 diff、自动备份、语法检查与失败回滚）
+- 工具 / 函数调用（9 个工具：读文件、读文档、表格汇总、列目录、搜文本、抓网页、向用户提选择题、写文件、执行命令；CC 风格确认框；写入前 diff、自动备份、语法检查与失败回滚）
 - 系统提示与预设、模型切换
 - 服务端启动参数查询
 - 输入历史（默认仅内存，可选加密持久化）
@@ -169,6 +169,7 @@
 |---|---|---|---|
 | `read_file` | 读取文本文件，返回带行号内容；拒绝二进制文件（文档会提示改用 `read_document`） | 免确认 | `path`（必填）、`start_line`、`end_line`、`max_chars`（默认 20000，上限 40000） |
 | `read_document` | 读取 PDF/Word/Excel/PPT/RTF/ODT 并转成文本；自动选工具，缺库时给安装命令 | 免确认 | `path`（必填）、`max_chars`（默认 12000，上限 15500）、`pages`（PDF）、`sheets`（Excel 表名或序号）、`slides`（PPT 页码） |
+| `table` | 对 .csv/.tsv/.xlsx 做概览、筛选与分组汇总，并可导出新的 .xlsx/.csv（只写新文件，不覆盖原表） | overview/query 免确认；**export 需确认** | `path`（必填）、`operation`（overview/query/export，默认 overview）、`sheet`、`filters`、`group_by`、`agg`、`columns`、`sort_by`、`desc`、`limit`（默认 20，上限 200）、`output`（export 新文件路径）、`source`、`purpose`（export 建议必填） |
 | `list_dir` | 列出目录内容（目录以 `/` 结尾） | 免确认 | `path`（默认 `.`）、`show_hidden`（默认 false） |
 | `search_text` | 在目录或单文件中逐行搜索文本，返回 `文件:行号: 内容` | 免确认 | `query`（必填）、`path`、`max_results`（默认 50，上限 200）、`regex`、`case_sensitive` |
 | `fetch_url` | HTTP GET 抓取 http/https 链接的文本内容 | 免确认 | `url`（必填）、`max_chars`（默认 20000，上限 40000） |
@@ -208,9 +209,26 @@
 - `/docs` 随时体检：按格式族列出 ✅ 可用（专用工具）/ ⚠️ 兜底（内置解析 + 可选增强命令）/ ❌ 缺失（安装命令），并显示当前解释器路径（pip 命令针对该解释器生成）。
 - `/file <文档> [问题]` 也走同一套转换：结果以 `[文档: 路径｜格式｜范围｜工具: xxx]` 块加入对话，按上下文预算截断；失败时给出 `[文档读取失败: …]` 与安装提示。
 
+### 6.2.2 表格汇总（table）
+
+汇总表格时不要用 `read_document` 读原始表格再手算，直接用 `table`（`qwen4chat/table.py`）：
+
+| operation | 作用 | 确认 |
+|---|---|---|
+| `overview` | 返回工作表、行列数、表头、前 5 行与每列空值/唯一值概况（数值列会标注） | 免确认 |
+| `query` | 按 `filters` 筛选，按 `group_by` 分组，按 `agg` 做 `sum/count/avg/min/max`，可 `sort_by`/`desc`/`limit` | 免确认 |
+| `export` | 把结果另存为新的 `.xlsx` 或 `.csv`，弹确认框显示目的、目标路径、前几行预览 | **需确认** |
+
+- 支持 `.csv` / `.tsv` / `.xlsx`（`.xlsx` 读优先 `openpyxl`，缺库用内置 zip/XML 兜底；`.xls`/`.ods` 请先另存为 `.xlsx` 或 `.csv`）。CSV 自动识别 UTF-8（含 BOM）与 GBK。
+- `filters` 两种写法：简写字符串 `'地区=北京; 金额>=1000; 备注非空'`，或对象数组 `[{"column": "金额", "op": ">", "value": "1000"}]`；运算符 `=` `!=` `>` `>=` `<` `<=` `contains` `empty` `not_empty`。大小比较时两边都能转数字就按数值比，否则按文本比；`>`/`>=`/`<`/`<=` 遇到不可比值直接判不匹配。
+- `agg` 形如 `{"金额": ["sum", "avg"], "*": "count"}`；`group_by` 有值而 `agg` 未填时默认按分组行数统计。非数值单元格在数值聚合中会被跳过并在结果中注明数量。
+- 导出 `.xlsx` 用纯标准库最小 OOXML 生成器（inlineStr + 数值单元格，单工作表「汇总」），**不依赖 openpyxl**；导出 `.csv` 带 UTF-8 BOM 方便 Excel 打开。只写单元格值，不含样式、公式、合并单元格与多工作表。
+- **安全边界**：`export` 的目标必须尚不存在，已存在直接拒绝并提示换名，绝不覆盖原始表格；确认框第一行显示 `purpose`，非 TTY 默认拒绝。导出最多 20,000 行，单表读取最多 100,000 行 / 200 列。
+- 内置系统提示包含【表格汇总规则】：先 `overview` 再 `query`，用中文说明分组口径与过滤/忽略情况，需留文件时再 `export`。
+
 ### 6.3 确认交互（CC 风格）
 
-调用 `write_file` 或 `run_command` 时会暂停，用带颜色的边框展示将要执行的操作，下方是编号选项：
+调用 `write_file`、`run_command` 或 `table(operation=export)` 时会暂停，用带颜色的边框展示将要执行的操作，下方是编号选项：
 
 ```text
 ╭─ 写入文件 ────────────────────────────────────────────────────────────────╮
@@ -232,6 +250,7 @@
 - 操作键：`↑↓` 移动高亮（默认在第 1 项）、数字键 `1/2/3` 直选、`Enter` 确认、`Esc` 取消（视为拒绝）；也兼容旧习惯的 `y`=允许本次、`a`=本会话总是允许、`n`=拒绝
 - `run_command` 的框内第一行显示模型填写的 `purpose`（目的），没填时显示“目的：（未说明）”；随后是 `$ 命令`、超时时间与工作目录。疑似安装软件包的命令加黄色警告“⚠ 疑似安装软件包：…”；命令超过 200 字符或含 3 个及以上子命令（2 个以上 `;`/`&&`/`||`）时加黄色警告“⚠ 命令较长（N 字符，k 个子命令），建议拆成小步逐条确认”
 - `write_file` 的框内同样第一行显示目的，随后是路径/字节数、改动统计与着色 unified diff
+- `table(export)` 的框内第一行显示目的，随后是新文件路径、结果行列数、列名与前几行预览，并黄色提示“仅写新文件，不覆盖原表；导出内容不含样式、公式与合并单元格”；目标已存在时直接显示“⚠ 目标文件已存在，拒绝覆盖”
 - `write_file` 的框内显示着色 unified diff：`+` 绿色、`-` 红色、`@@` 青色、上下文暗色；超过 80 行时只显示前 80 行并注明“还有 N 行未显示”；新建文件时 `--- /dev/null`、全部为 `+` 行；原文件是二进制或超过 400KB 时不显示 diff；内容无变化会注明“（内容无变化）”
 - 选 `3`（拒绝）后会提示输入拒绝原因（可留空，直接回车跳过）；模型会收到「用户拒绝执行该工具调用」以及「用户说明：<原因>」，可据此换方案
 - 选 `2`：本会话内该工具不再询问（只保存在内存，不写入会话文件）；`write_file` 自动允许后**仍会**备份并做语法检查与回滚
@@ -385,7 +404,7 @@
 
 | 路径 | 说明 |
 |---|---|
-| `~/projects/qwen4-chat/` | 代码仓库（git，MIT，GitHub 仓库名 `llm-butler`）：`qwen4-chat.py` 入口、`qwen4chat/` 包（11 个模块）、`scripts/`、`tests/`、`.github/workflows/`、README、本手册 |
+| `~/projects/qwen4-chat/` | 代码仓库（git，MIT，GitHub 仓库名 `llm-butler`）：`qwen4-chat.py` 入口、`qwen4chat/` 包（12 个模块）、`scripts/`、`tests/`、`.github/workflows/`、README、本手册 |
 | `~/tools/qwen4-chat.py`、`~/tools/qwen4-*.sh` | 指向仓库文件的符号链接（旧命令照常可用） |
 | `~/tools/qwen4-chat.py.bak-*` | 拆分前的单文件备份（保留不动） |
 | `~/tools/qwen4.pid` / `qwen4.cmd` | 服务 PID 与启动参数记录 |
@@ -476,13 +495,13 @@ cp ~/tools/qwen4-chat.py.bak-20270101-0220 ~/tools/qwen4-chat.py
 
 ### 15.1 仓库与模块
 
-代码在 `~/projects/qwen4-chat`（git 仓库，公开于 GitHub `seeker0733/llm-butler`，MIT 许可；旧名 `qwen4-chat` 自动跳转），`~/tools/` 下的 `qwen4-chat.py` 与 `qwen4-*.sh` 是指向仓库文件的符号链接。每次推送由 `.github/workflows/tests.yml` 在 macOS 上自动跑全量测试。模块划分见仓库 `README.md` 的“目录结构”：`config`（配置/state）、`ui`（样式/渲染/状态栏）、`store`（会话/历史）、`server`（服务探测/参数）、`client`（流式请求/消息组装）、`media`（图片）、`tools`（工具/确认框/写入安全）、`docs`（文档转文本与工具探测）、`lineedit`（行编辑器）、`commands`（斜杠命令）、`app`（主流程）。`app` 与 `commands` 互相引用，用函数内延迟导入避免循环依赖。
+代码在 `~/projects/qwen4-chat`（git 仓库，公开于 GitHub `seeker0733/llm-butler`，MIT 许可；旧名 `qwen4-chat` 自动跳转），`~/tools/` 下的 `qwen4-chat.py` 与 `qwen4-*.sh` 是指向仓库文件的符号链接。每次推送由 `.github/workflows/tests.yml` 在 macOS 上自动跑全量测试。模块划分见仓库 `README.md` 的“目录结构”：`config`（配置/state）、`ui`（样式/渲染/状态栏）、`store`（会话/历史）、`server`（服务探测/参数）、`client`（流式请求/消息组装）、`media`（图片）、`tools`（工具/确认框/写入安全）、`docs`（文档转文本与工具探测）、`table`（表格概览/筛选分组统计/最小 OOXML 写入）、`lineedit`（行编辑器）、`commands`（斜杠命令）、`app`（主流程）。`app` 与 `commands` 互相引用，用函数内延迟导入避免循环依赖。
 
 ### 15.2 运行回归测试
 
 ```sh
 cd ~/projects/qwen4-chat
-python3 -m unittest discover -s tests        # 241 项，约 75 秒
+python3 -m unittest discover -s tests        # 270 项，约 80 秒
 python3 -m unittest discover -s tests -p "test_tools.py"   # 只跑某个文件
 ```
 
@@ -492,8 +511,9 @@ python3 -m unittest discover -s tests -p "test_tools.py"   # 只跑某个文件
 |---|---|
 | `test_store.py` | Q4C1 往返、会话保存/加载/旧格式迁移、输入历史 JSON 持久化、导出 |
 | `test_ui.py` | 去色、显示宽度、Markdown 渲染跨分片、非 TTY 不启用滚动区 |
-| `test_tools.py` | 8 个工具的实现与错误、`run_tool_call` 参数校验/非 TTY 拒绝/中断、安装类命令与长命令检测、purpose 显示、长输出提醒、拒绝模板、`ask_user` 校验与非 TTY 分支 |
+| `test_tools.py` | 9 个工具的实现与错误、`run_tool_call` 参数校验/非 TTY 拒绝/中断、安装类命令与长命令检测、purpose 显示、长输出提醒、拒绝模板、`ask_user` 校验与非 TTY 分支 |
 | `test_docs.py` | 文档转文本：docx/xlsx/pptx 的 zip/XML 兜底（段落、表格、多表、幻灯片排序）、PDF 后端选择/分页/截断/加密、旧格式缺工具提示、`probe` 体检、`read_document` 工具、`read_file` 拒绝文档、`/docs`、`/file` 文档块、内置系统提示 |
+| `test_table.py` | CSV/TSV/XLSX 读取（共享字符串、内联字符串、多表、缺 `r` 属性、GBK/BOM、错误）、overview、筛选/分组/聚合/排序/截断、导出 `.xlsx` 与 `.csv`、拒绝覆盖、`docs.extract` 回读、`table` 工具按需确认与确认框预览 |
 | `test_write_safety.py` | 备份与保留份数、权限保留、原子写、语法检查与回滚、自改检测、diff 预览、确认框布局 |
 | `test_commands.py` | 各斜杠命令、`/compact` `/undo` `/retry`、CLI 解析 |
 | `test_chat.py` | 流式/思考分隔/错误负载/HTTP 错误/连接失败、工具循环与 8 轮上限、`/retry` 回滚、图片发送 |

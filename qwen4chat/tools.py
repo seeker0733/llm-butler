@@ -1,4 +1,4 @@
-"""工具调用：8 个工具的实现、schema、CC 风格确认框与写入安全（diff/备份/语法检查/回滚）。"""
+"""工具调用：9 个工具的实现、schema、CC 风格确认框与写入安全（diff/备份/语法检查/回滚）。"""
 import base64
 import difflib
 import hashlib
@@ -25,7 +25,7 @@ try:
 except ImportError:  # Python < 3.11
     tomllib = None
 
-from . import docs
+from . import docs, table
 from .config import CHAT_DIR, state
 from .ui import _c, _char_width, _disp_width, note
 
@@ -491,6 +491,11 @@ def _tool_ask_user(question, options=None, recommended=None):
     return f"[用户选择] {idx + 1}. {opts[idx]}"
 
 
+def _tool_table(**args):
+    """表格汇总：overview / query 只读；export 写新文件（确认后执行）。"""
+    return table.execute(args)
+
+
 TOOLS = {
     "read_file": {
         "confirm": False, "run": _tool_read_file,
@@ -522,6 +527,34 @@ TOOLS = {
                 "sheets": {"type": "string", "description": "Excel 工作表名或 1 起序号，如 'Sheet1' 或 '1,3'（可选，默认全部）"},
                 "slides": {"type": "string", "description": "PPT 幻灯片页码，如 '1-5'（可选，默认全部）"},
             }, "required": ["path"]}}},
+    },
+    "table": {
+        "confirm": lambda args: str(args.get("operation") or "overview").strip().lower() == "export",
+        "run": _tool_table,
+        "label": "表格汇总：概览、筛选分组统计、导出新 .xlsx/.csv（导出需确认）",
+        "schema": {"type": "function", "function": {
+            "name": "table",
+            "description": ("对 .csv / .tsv / .xlsx 表格做概览、筛选与分组汇总，并可将结果导出成新的 .xlsx 或 .csv 文件。"
+                            "用户要「汇总某列」「按某字段统计」「导出汇总表」时用这个工具，不要用 read_document 读原始表格再自己手算。"
+                            "推荐流程：先用 operation=overview 看表头与列概况，再用 operation=query 做筛选/分组统计，"
+                            "必要时用 operation=export 导出结果（只写新文件，绝不覆盖原表；会弹出确认框，调用时填写 purpose）。"
+                            "overview/query 必须提供 path；export 必须提供 output 与 path 或 source 之一，缺少参数时工具会返回明确错误。"),
+            "parameters": {"type": "object", "properties": {
+                "path": {"type": "string", "description": "源表格路径（.csv/.tsv/.xlsx，支持 ~ 开头；overview/query 必填，export 时 path 与 source 二选一）"},
+                "operation": {"type": "string", "enum": ["overview", "query", "export"],
+                              "description": "overview=看表头/前几行/列概况；query=筛选与分组汇总；export=导出结果到新文件。默认 overview"},
+                "sheet": {"type": "string", "description": "工作表名或 1 起序号（可选，默认第一个工作表）"},
+                "filters": {"type": "string", "description": "筛选条件，简写如 '金额>1000; 月份=1月; 备注非空'，或对象数组 [{'column':'金额','op':'>','value':'1000'}]；运算符 = != > >= < <= contains empty not_empty"},
+                "group_by": {"type": "string", "description": "分组列名（可选；可传字符串数组）"},
+                "agg": {"type": "object", "description": "聚合方式，如 {'金额': 'sum'} 或 {'金额': ['sum','avg'], '*': 'count'}；sum/count/avg/min/max；未填且指定 group_by 时默认按行数统计"},
+                "columns": {"type": "string", "description": "结果保留的列名（可选；可传字符串数组）"},
+                "sort_by": {"type": "string", "description": "按结果中的某列排序（可选）"},
+                "desc": {"type": "boolean", "description": "排序是否降序，默认 false"},
+                "limit": {"type": "integer", "description": "query 最多返回行数，默认 20，上限 200；export 默认导出全部结果"},
+                "output": {"type": "string", "description": "仅 export 使用：新文件路径（.xlsx 或 .csv，必须尚不存在）"},
+                "source": {"type": "string", "description": "源表格路径别名（export 时可用它代替 path，也可用于 overview/query）"},
+                "purpose": {"type": "string", "description": "仅 export 使用：一句话目的，显示在确认框第一行"},
+            }, "required": []}}},
     },
     "list_dir": {
         "confirm": False, "run": _tool_list_dir,
@@ -894,6 +927,27 @@ def _command_preview(args):
     return "执行命令", content
 
 
+def _table_preview(args):
+    """生成 table(export) 确认框：目的、目标路径、结果规模与前几行预览。"""
+    lines = [("meta", _purpose_text(args))]
+    try:
+        out, data, headers, rows, notes = table.export_preview(args)
+    except table.TableError as e:
+        lines.append(("warn", f"⚠ {e}"))
+        return "导出表格", lines
+    ext = "xlsx" if out.lower().endswith(".xlsx") else "csv"
+    lines.append(("meta", f"新建 {out}（{len(rows)} 行 × {len(headers)} 列，{ext}，{len(data):,} 字节）"))
+    lines.append(("meta", "列：" + "、".join(headers)))
+    for row in rows[:table.PREVIEW_ROWS]:
+        lines.append(("meta", " | ".join(str(x)[:40] for x in row)))
+    if len(rows) > table.PREVIEW_ROWS:
+        lines.append(("meta", f"…（共 {len(rows)} 行，仅预览前 {table.PREVIEW_ROWS} 行）"))
+    for n in notes:
+        lines.append(("meta", n))
+    lines.append(("warn", "⚠ 仅写新文件，不覆盖原表；导出内容不含样式、公式与合并单元格"))
+    return "导出表格", lines
+
+
 def _confirm_tool(name, args):
     """写文件 / 执行命令前的 CC 风格确认。返回 (decision, reason)：
     decision 为 "yes"（允许本次）/ "always"（本会话总是允许）/ "no"（拒绝）。
@@ -909,6 +963,9 @@ def _confirm_tool(name, args):
     elif name == "write_file":
         title, content = _write_preview(args)
         always = "本会话总是允许 write_file（仍会备份并做语法检查）"
+    elif name == "table":
+        title, content = _table_preview(args)
+        always = "本会话总是允许 table（导出前仍检查目标不存在）"
     else:
         title, content = f"调用工具 {name}", [("meta", _brief_args(args, 400))]
         always = f"本会话总是允许 {name}"
@@ -956,7 +1013,8 @@ def run_tool_call(tc):
         print(f"\033[2m  ⚠ 未知工具：{name}\033[0m")
         return f"[未知工具] {name}；可用工具：{', '.join(TOOLS)}"
     print(f"  \033[36m→\033[0m \033[2m{name} {_brief_args(args, 200)}\033[0m")
-    if spec.get("confirm"):
+    need_confirm = spec["confirm"](args) if callable(spec.get("confirm")) else spec.get("confirm")
+    if need_confirm:
         decision, reason = _confirm_tool(name, args)
         if decision == "no":
             print("\033[2m    (已拒绝)\033[0m")

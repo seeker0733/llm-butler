@@ -232,9 +232,9 @@ class RunToolCallTest(unittest.TestCase):
 
     def test_schemas(self):
         names = [s["function"]["name"] for s in tools.tool_schemas()]
-        self.assertEqual(set(names), {"read_file", "read_document", "list_dir", "search_text",
+        self.assertEqual(set(names), {"read_file", "read_document", "table", "list_dir", "search_text",
                                       "fetch_url", "ask_user", "write_file", "run_command"})
-        self.assertEqual(len(tools.TOOLS), 8)
+        self.assertEqual(len(tools.TOOLS), 9)
         for spec in tools.TOOLS.values():
             self.assertIn("description", spec["schema"]["function"])
             self.assertIn("parameters", spec["schema"]["function"])
